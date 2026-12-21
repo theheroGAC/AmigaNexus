@@ -6,73 +6,90 @@
   * Copyright 1996 Bernd Schmidt
   */
 
+#ifndef UAE_GUI_H
+#define UAE_GUI_H
+
+#include "uae/types.h"
+
 extern int gui_init (void);
 extern int gui_update (void);
 extern void gui_exit (void);
-extern void gui_led (int, int);
-extern void gui_handle_events (void);
-extern void gui_purge_events (void);
-extern void gui_filename (int, const char *);
-extern void gui_fps (int fps);
-extern void gui_lock (void);
-extern void gui_unlock (void);
-extern void gui_set_message(const char *msg, int t);
-extern void gui_show_window_bar(int per, int max, int case_title);
+extern void gui_led (int, int, int);
+extern void gui_filename (int, const TCHAR *);
+extern void gui_flicker_led (int, int, int);
+extern void gui_display (int shortcut);
 
-extern unsigned int gui_ledstate;
-extern int show_message;
-extern int no_gui;
-extern char *show_message_str;
-#define HDLED_OFF		0
-#define HDLED_READ		1
-#define HDLED_WRITE		2
-#define HDLED_TIMEOUT	3	/* HD LED off delay [frames] */
+extern bool no_gui;
+
+#define LED_CD_ACTIVE 1
+#define LED_CD_ACTIVE2 2
+#define LED_CD_AUDIO 4
+
+#define LED_POWER 0
+#define LED_DF0 1
+#define LED_DF1 2
+#define LED_DF2 3
+#define LED_DF3 4
+#define LED_HD 5
+#define LED_CD 6
+#define LED_FPS 7
+#define LED_CPU 8
+#define LED_SND 9
+#define LED_MD 10
+#define LED_NET 11
+#define LED_MAX 12
 
 struct gui_info
 {
-    uae_u8 drive_motor[4];          /* motor on off */
-    uae_u8 drive_track[4];          /* rw-head track */
-    uae_u8 drive_writing[4];        /* drive is writing */
-    uae_u8 powerled;                /* state of power led */
-    uae_u8 hdled;					/* state of hard disk access */
-    uae_u8 cdled;					/* state of CD access */
-    uae_u16 fps;
+    bool drive_motor[4];    /* motor on off */
+    uae_u8 drive_track[4];    /* rw-head track */
+    bool drive_writing[4];  /* drive is writing */
+    bool drive_disabled[4];	/* drive is disabled */
+    bool powerled;          /* state of power led */
+    uae_s8 drive_side;				/* floppy side */
+    uae_s8 hd;			          /* harddrive */
+    uae_s8 cd;			          /* CD */
+    int cpu_halted;
+    int fps, idle;
+    int sndbuf, sndbuf_status;
+    TCHAR df[4][256];		    /* inserted image */
+    uae_u32 crc32[4];		    /* crc32 of image */
 };
+#define NUM_LEDS (LED_MAX)
+#define VISIBLE_LEDS (LED_MAX)
 
-extern int kickstart;
-extern int cdrom_is_inserted;
-
-static inline int is_cd32_mode(void)
-{
-    return (kickstart == 6 || cdrom_is_inserted != 0);
-}
-
-#ifndef _GUI_CPP
 extern struct gui_info gui_data;
 
-extern char uae4all_image_file0[256];
-extern char uae4all_image_file1[256];
-extern char uae4all_image_file2[256];
-extern char uae4all_image_file3[256];
+void notify_user (int msg);
+void notify_user_parms (int msg, const TCHAR *parms, ...);
+int translate_message (int msg, TCHAR *out);
 
-extern char uae4all_hard_dir[256];
-extern char uae4all_hard_file0[256];
-extern char uae4all_hard_file1[256];
-extern char uae4all_hard_file2[256];
-extern char uae4all_hard_file3[256];
+typedef enum {
+	NUMSG_NEEDEXT2, // 0
+	NUMSG_NOROM,
+	NUMSG_NOROMKEY,
+	NUMSG_KSROMCRCERROR,
+	NUMSG_KSROMREADERROR,
+	NUMSG_NOEXTROM, // 5
+	NUMSG_MODRIP_NOTFOUND,
+	NUMSG_MODRIP_FINISHED,
+	NUMSG_MODRIP_SAVE,
+	NUMSG_KS68EC020,
+	NUMSG_KS68020, // 10
+	NUMSG_KS68030,
+	NUMSG_ROMNEED,
+	NUMSG_EXPROMNEED,
+	NUMSG_NOZLIB,
+	NUMSG_STATEHD, // 15
+	NUMSG_NOCAPS,
+	NUMSG_OLDCAPS,
+	NUMSG_KICKREP,
+	NUMSG_KICKREPNO,
+	NUMSG_KS68030PLUS, // 20
+	NUMSG_NO_PPC,
+	NUMSG_UAEBOOTROM_PPC,
+	NUMSG_NOMEMORY,
+	NUMSG_LAST
+} notify_user_msg;
 
-/* Per-slot read-only flag for HDF files (1 = mounted without write access). */
-extern int uae4all_hard_file_ro[4];
-
-#endif
-
-/* Functions to be called when prefs are changed by non-gui code.  */
-extern void uae4all_update_time(void);
-extern void uae4all_show_time(void);
-
-/* Function to update the custom key config to one of three presets on Vita */
-extern void remap_custom_controls();
-
-/* Function to create savestate filename
-and screenshot filename if USE_GUICHAN is defined */
-extern void make_savestate_filenames(char *save, char *thumb);
+#endif /* UAE_GUI_H */

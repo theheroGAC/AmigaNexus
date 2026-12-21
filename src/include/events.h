@@ -9,85 +9,170 @@
   * Copyright 1995-1998 Bernd Schmidt
   */
 
-#include "rpt.h"
+#ifndef UAE_EVENTS_H
+#define UAE_EVENTS_H
 
+#include "uae/types.h"
+
+#include "md-pandora/rpt.h"
+
+extern frame_time_t vsyncmintime, vsyncmaxtime, vsyncwaittime;
+extern int vsynctimebase, syncbase;
 extern void reset_frame_rate_hack (void);
-extern int rpt_available;
-extern frame_time_t syncbase;
-extern unsigned long last_synctime;
+extern int speedup_timelimit;
 
-extern unsigned long currcycle, nextevent;
-extern unsigned long sample_evtime;
+extern void compute_vsynctime (void);
+extern void init_eventtab (void);
+extern void events_schedule (void);
+
+extern uae_u32 currcycle, nextevent;
+extern int is_syncline;
 typedef void (*evfunc)(void);
+typedef void (*evfunc2)(uae_u32);
+
+typedef void (*do_cycles_func)(uae_u32);
+extern do_cycles_func do_cycles;
+void do_cycles_cpu_fastest (uae_u32 cycles_to_add);
+void do_cycles_cpu_norm (uae_u32 cycles_to_add);
+
+typedef uae_u32 evt;
 
 struct ev
 {
-    int active;
-    unsigned long int evtime, oldcycles;
+    bool active;
+    evt evtime, oldcycles;
     evfunc handler;
 };
 
+struct ev2
+{
+    bool active;
+    evt evtime;
+    uae_u32 data;
+    evfunc2 handler;
+};
+
 enum {
-    ev_hsync, ev_copper, ev_audio, ev_cia, ev_blitter, ev_disk,
+    ev_copper, 
+    ev_cia, ev_audio, ev_blitter, ev_dmal, ev_misc, ev_hsync,
     ev_max
 };
 
+enum {
+    ev2_disk, ev2_ciaa_tod, ev2_ciab_tod, ev2_disk_motor0, ev2_disk_motor1, ev2_disk_motor2, ev2_disk_motor3,
+    ev2_max
+};
+
+extern int pissoff_value;
+#define countdown (regs.pissoff)
+
 extern struct ev eventtab[ev_max];
+extern struct ev2 eventtab2[ev2_max];
 
-static __inline__ void events_schedule (void)
+/* While nothing happens in the chipset the CPU gets all cycles up to the next
+   event at once ("cycles_batch"). It counts them down in regs.pissoff, so that
+   JIT code does not have to come back after every block. What it has used so
+   far belongs to the current time. */
+extern uae_s32 cycles_batch;
+
+STATIC_INLINE void cycles_settle (void)
 {
-    int i;
-
-    unsigned long int mintime = ~0L;
-    for (i = 0; i < ev_max; i++) {
-	if (eventtab[i].active) {
-	    unsigned long int eventtime = eventtab[i].evtime - currcycle;
-	    if (eventtime < mintime)
-		mintime = eventtime;
+	if (cycles_batch) {
+		const uae_s32 left = regs.pissoff > 0 ? regs.pissoff : 0;
+		currcycle += cycles_batch - left;
+		regs.pissoff -= left;
+		cycles_batch = 0;
 	}
-    }
-    nextevent = currcycle + mintime;
 }
 
-static __inline__ void do_cycles_slow (unsigned long cycles_to_add)
+STATIC_INLINE void cycles_do_special (void)
 {
-    while ((nextevent - currcycle) <= cycles_to_add) {
-        int i;
-        cycles_to_add -= (nextevent - currcycle);
-        currcycle = nextevent;
-
-        for (i = 0; i < ev_max; i++) {
-	    if (eventtab[i].active && eventtab[i].evtime == currcycle) {
-		(*eventtab[i].handler)();
-	    }
+	cycles_settle ();
+#ifdef JIT
+	if (currprefs.cachesize) {
+		if (regs.pissoff >= 0)
+			regs.pissoff = -1;
+	} else 
+#endif
+  {
+		regs.pissoff = 0;
 	}
-        events_schedule();
-    }
-    currcycle += cycles_to_add;
 }
 
-/* This is a special-case function.  Normally, all events should lie in the
-   future; they should only ever be active at the current cycle during
-   do_cycles.  However, a snapshot is saved during do_cycles, and so when
-   restoring it, we may have other events pending.  */
-static __inline__ void handle_active_events (void)
+STATIC_INLINE void do_extra_cycles (uae_u32 cycles_to_add)
 {
-    int i;
-    for (i = 0; i < ev_max; i++) {
-	if (eventtab[i].active && eventtab[i].evtime == currcycle) {
-	    (*eventtab[i].handler)();
+	regs.pissoff -= cycles_to_add;
+}
+
+STATIC_INLINE uae_u32 get_cycles (void)
+{
+  if (cycles_batch)
+    return currcycle + cycles_batch - (regs.pissoff > 0 ? regs.pissoff : 0);
+  return currcycle;
+}
+
+/* do_cycles() for the loops of the interpreter: a call is only needed when
+   something happens in the chipset. */
+STATIC_INLINE void do_cycles_inline (uae_u32 cycles_to_add, bool fastest)
+{
+	if (fastest) {
+		if (regs.pissoff > (uae_s32)cycles_to_add)
+			regs.pissoff -= cycles_to_add;
+		else
+			do_cycles_cpu_fastest (cycles_to_add);
+	} else {
+		if (nextevent - currcycle > cycles_to_add)
+			currcycle += cycles_to_add;
+		else
+			do_cycles_cpu_norm (cycles_to_add);
 	}
-    }
 }
 
-static __inline__ unsigned long get_cycles (void)
+STATIC_INLINE void set_cycles (uae_u32 x)
 {
-    return currcycle;
+  cycles_settle ();
+  currcycle = x;
+	eventtab[ev_hsync].oldcycles = x;
 }
 
-extern void init_eventtab (void);
+STATIC_INLINE int current_hpos (void)
+{
+  int hp = (get_cycles () - eventtab[ev_hsync].oldcycles) / CYCLE_UNIT;
+	return hp;
+}
 
+STATIC_INLINE bool cycles_in_range (uae_u32 endcycles)
+{
+	uae_s32 c = get_cycles ();
+	return (uae_s32)endcycles - c > 0;
+}
 
-#define do_cycles do_cycles_slow
+extern void MISC_handler(void);
 
+STATIC_INLINE void event2_newevent (int no, evt t, uae_u32 data)
+{
+	eventtab2[no].active = true;
+  eventtab2[no].evtime = (t * CYCLE_UNIT) + get_cycles();
+  eventtab2[no].data = data;
+  MISC_handler();
+}
 
+STATIC_INLINE void event2_remevent (int no)
+{
+	eventtab2[no].active = 0;
+}
+
+STATIC_INLINE void event_newevent (int no, evt t)
+{
+  evt ct = get_cycles();
+	eventtab[no].active = true;
+  eventtab[no].evtime = ct + t * CYCLE_UNIT;
+  events_schedule();
+}
+
+STATIC_INLINE void event_remevent (int no)
+{
+	eventtab[no].active = 0;
+}
+
+#endif /* UAE_EVENTS_H */

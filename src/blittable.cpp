@@ -1,14 +1,14 @@
 #include "sysconfig.h"
 #include "sysdeps.h"
-#include "config.h"
-#include "uae.h"
 #include "options.h"
+#include "memory.h"
+#include "newcpu.h"
 #include "custom.h"
-#include "memory-uae.h"
+#include "savestate.h"
 #include "blitter.h"
 #include "blitfunc.h"
 
-blitter_func *blitfunc_dofast[256] = {
+blitter_func * const blitfunc_dofast[256] = {
 blitdofast_0, 0, 0, 0, 0, 0, 0, 0, 
 0, 0, blitdofast_a, 0, 0, 0, 0, 0, 
 0, 0, 0, 0, 0, 0, 0, 0, 
@@ -43,7 +43,7 @@ blitdofast_f0, 0, 0, 0, 0, 0, 0, 0,
 0, 0, blitdofast_fa, 0, blitdofast_fc, 0, 0, 0
 };
 
-blitter_func *blitfunc_dofast_desc[256] = {
+blitter_func * const blitfunc_dofast_desc[256] = {
 blitdofast_desc_0, 0, 0, 0, 0, 0, 0, 0, 
 0, 0, blitdofast_desc_a, 0, 0, 0, 0, 0, 
 0, 0, 0, 0, 0, 0, 0, 0, 

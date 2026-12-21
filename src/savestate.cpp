@@ -10,19 +10,21 @@
 
  /* Features:
   *
-  * - full CPU state (68000/68010/68020, no FPU)
+  * - full CPU state (68000/68010/68020/68030/68040/68060)
+  * - FPU (68881/68882/68040/68060)
   * - full CIA-A and CIA-B state (with all internal registers)
-  * - saves all custom registers and audio internal state but not all registers are restored yet.
-  * - only Chip-ram and Bogo-ram are saved and restored.
+  * - saves all custom registers and audio internal state.
+  * - Chip, Bogo, Fast, Z3 and Picasso96 RAM supported
   * - disk drive type, imagefile, track and motor state
   * - Kickstart ROM version, address and size is saved. This data is not used during restore yet.
+  * - Action Replay state is saved
   */
 
  /* Notes:
   *
   * - blitter state is not saved, blitter is forced to finish immediately if it
   *   was active
-  * - disk DMA state is completely saved (I hope so..)
+  * - disk DMA state is completely saved 
   * - does not ask for statefile name and description. Currently uses DF0's disk
   *   image name (".adf" is replaced with ".asf")
   * - only Amiga state is restored, harddisk support, autoconfig, expansion boards etc..
@@ -45,509 +47,940 @@
 #include "sysconfig.h"
 #include "sysdeps.h"
 
-#include "config.h"
+#include "options.h"
+#include "memory.h"
+#include "zfile.h"
+#include "autoconf.h"
+#include "custom.h"
+#include "newcpu.h"
+#include "savestate.h"
 #include "uae.h"
 #include "gui.h"
-#include "options.h"
-#include "memory-uae.h"
-#include "custom.h"
-#include "sound.h"
 #include "audio.h"
-#include "m68k/m68k_intrf.h"
-#include "debug_uae4all.h"
-#include "akiko.h"
+#include "filesys.h"
+#include "disk.h"
+#include "td-sdl/thread.h"
+#include "devices.h"
 
-#include <zlib.h>
-#define Z_COMPRESSION_LEVEL Z_BEST_COMPRESSION
+#ifdef __LIBRETRO__
+#include "libretro-core.h"
+extern struct zfile *retro_deserialize_file;
+#endif
 
-#include "savestate.h"
+int savestate_state = 0;
 
-int savestate_state;
+static bool new_blitter = false;
 
-static char savestate_filename_default[255]={
-	'/', 't', 'm', 'p', '/', 'n', 'u', 'l', 'l', '.', 'a', 's', 'f', '\0'
-};
-char *savestate_filename=(char *)&savestate_filename_default[0];
-FILE *savestate_file=NULL;
+struct zfile *savestate_file;
+static int savestate_docompress, savestate_nodialogs;
 
-/* functions for reading/writing bytes, shorts and longs in big-endian
- * format independent of host machine's endianess */
+TCHAR savestate_fname[MAX_DPATH];
+
+static void state_incompatible_warn(void)
+{
+#ifdef __LIBRETRO__
+	return;
+#endif
+  static int warned;
+  int dowarn = 0;
+  int i;
+
+#ifdef BSDSOCKET
+	if (currprefs.socket_emu)
+		dowarn = 1;
+#endif
+#ifdef FILESYS
+  for(i = 0; i < currprefs.mountitems; i++) {
+    struct mountedinfo mi;
+  	int type = get_filesys_unitconfig (&currprefs, i, &mi);
+  	if (mi.ismounted && type != FILESYS_VIRTUAL && type != FILESYS_HARDFILE && type != FILESYS_HARDFILE_RDB)
+	    dowarn = 1;
+  }
+#endif
+  if (!warned && dowarn) {
+  	warned = 1;
+  	notify_user (NUMSG_STATEHD);
+  }
+}
 
 void save_u32_func (uae_u8 **dstp, uae_u32 v)
 {
-    uae_u8 *dst = *dstp;
-    *dst++ = (uae_u8)(v >> 24);
-    *dst++ = (uae_u8)(v >> 16);
-    *dst++ = (uae_u8)(v >> 8);
-    *dst++ = (uae_u8)(v >> 0);
-    *dstp = dst;
+  uae_u8 *dst = *dstp;
+  *dst++ = (uae_u8)(v >> 24);
+  *dst++ = (uae_u8)(v >> 16);
+  *dst++ = (uae_u8)(v >> 8);
+  *dst++ = (uae_u8)(v >> 0);
+  *dstp = dst;
+}
+void save_u64_func (uae_u8 **dstp, uae_u64 v)
+{
+  save_u32_func (dstp, (uae_u32)(v >> 32));
+  save_u32_func (dstp, (uae_u32)v);
 }
 void save_u16_func (uae_u8 **dstp, uae_u16 v)
 {
-    uae_u8 *dst = *dstp;
-    *dst++ = (uae_u8)(v >> 8);
-    *dst++ = (uae_u8)(v >> 0);
-    *dstp = dst;
+  uae_u8 *dst = *dstp;
+  *dst++ = (uae_u8)(v >> 8);
+  *dst++ = (uae_u8)(v >> 0);
+  *dstp = dst;
 }
 void save_u8_func (uae_u8 **dstp, uae_u8 v)
 {
-    uae_u8 *dst = *dstp;
-    *dst++ = v;
-    *dstp = dst;
+  uae_u8 *dst = *dstp;
+  *dst++ = v;
+  *dstp = dst;
 }
-void save_string_func (uae_u8 **dstp, const char *from)
+void save_string_func (uae_u8 **dstp, const TCHAR *from)
 {
-    uae_u8 *dst = *dstp;
-    while(*from)
-	*dst++ = *from++;
-    *dst++ = 0;
-    *dstp = dst;
+  uae_u8 *dst = *dstp;
+	char *s, *s2;
+	s2 = s = uutf8 (from);
+	while (s && *s)
+		*dst++ = *s++;
+  *dst++ = 0;
+  *dstp = dst;
+	xfree (s2);
+}
+void save_path_func (uae_u8 **dstp, const TCHAR *from, int type)
+{
+	save_string_func (dstp, from);
 }
 
 uae_u32 restore_u32_func (uae_u8 **dstp)
 {
-    uae_u32 v;
-    uae_u8 *dst = *dstp;
-    v = (dst[0] << 24) | (dst[1] << 16) | (dst[2] << 8) | (dst[3]);
-    *dstp = dst + 4;
-    return v;
+  uae_u32 v;
+  uae_u8 *dst = *dstp;
+  v = (dst[0] << 24) | (dst[1] << 16) | (dst[2] << 8) | (dst[3]);
+  *dstp = dst + 4;
+  return v;
+}
+uae_u64 restore_u64_func (uae_u8 **dstp)
+{
+  uae_u64 v;
+    
+  v = restore_u32_func (dstp);
+  v <<= 32;
+  v |= restore_u32_func (dstp);
+  return v;
 }
 uae_u16 restore_u16_func (uae_u8 **dstp)
 {
-    uae_u16 v;
-    uae_u8 *dst = *dstp;
-    v=(dst[0] << 8) | (dst[1]);
-    *dstp = dst + 2;
-    return v;
+  uae_u16 v;
+  uae_u8 *dst = *dstp;
+  v=(dst[0] << 8) | (dst[1]);
+  *dstp = dst + 2;
+  return v;
 }
 uae_u8 restore_u8_func (uae_u8 **dstp)
 {
-    uae_u8 v;
-    uae_u8 *dst = *dstp;
-    v = dst[0];
-    *dstp = dst + 1;
-    return v;
+  uae_u8 v;
+  uae_u8 *dst = *dstp;
+  v = dst[0];
+  *dstp = dst + 1;
+  return v;
 }
-char *restore_string_func (uae_u8 **dstp)
+TCHAR *restore_string_func (uae_u8 **dstp)
 {
-    int len;
-    uae_u8 v;
-    uae_u8 *dst = *dstp;
-    char *top, *to;
-    len = strlen((char *)dst) + 1;
-    top = to = (char *)malloc (len);
-    do {
-	v = *dst++;
-	*top++ = v;
-    } while(v);
-    *dstp = dst;
-    return to; 
+  int len;
+  uae_u8 v;
+  uae_u8 *dst = *dstp;
+  char *top, *to;
+	TCHAR *s;
+
+  len = strlen((char *)dst) + 1;
+  top = to = xmalloc (char, len);
+  do {
+  	v = *dst++;
+  	*top++ = v;
+  } while(v);
+  *dstp = dst;
+	s = utf8u (to);
+	xfree (to);
+	return s;
+}
+TCHAR *restore_path_func (uae_u8 **dstp, int type)
+{
+	TCHAR *newpath;
+	TCHAR *s;
+  TCHAR tmp[MAX_DPATH], tmp2[MAX_DPATH];
+
+	s = restore_string_func(dstp);
+	if (s[0] == 0)
+		return s;
+	if (zfile_exists (s))
+		return s;
+	if (type == SAVESTATE_PATH_HD)
+		return s;
+	getfilepart (tmp, sizeof tmp / sizeof (TCHAR), s);
+	if (zfile_exists (tmp)) {
+		xfree (s);
+		return my_strdup (tmp);
+	}
+
+	newpath = NULL;
+	if (type == SAVESTATE_PATH_FLOPPY)
+		newpath = currprefs.path_floppy;
+	else if (type == SAVESTATE_PATH_VDIR || type == SAVESTATE_PATH_HDF)
+		newpath = currprefs.path_hardfile;
+	else if (type == SAVESTATE_PATH_CD)
+		newpath = currprefs.path_cd;
+	if (newpath != NULL && newpath[0] != 0) {
+		_tcscpy (tmp2, newpath);
+		fixtrailing (tmp2);
+		_tcscat (tmp2, tmp);
+		if (zfile_exists (tmp2)) {
+			xfree (s);
+			return my_strdup (tmp2);
+		}
+  }
+#ifndef __LIBRETRO__
+	getpathpart (tmp2, sizeof tmp2 / sizeof (TCHAR), savestate_fname);
+	_tcscat (tmp2, tmp);
+	if (zfile_exists (tmp2)) {
+		xfree (s);
+		return my_strdup (tmp2);
+	}
+#endif
+	return s;
 }
 
 /* read and write IFF-style hunks */
 
-static void save_chunk (FILE *f, uae_u8 *chunk, long len, const char *name)
+static void save_chunk (struct zfile *f, uae_u8 *chunk, unsigned int len, const TCHAR *name, int compress)
 {
-    uae_u8 tmp[4], *dst;
-    uae_u8 zero[4]= { 0, 0, 0, 0 };
+  uae_u8 tmp[8], *dst;
+  uae_u8 zero[4]= { 0, 0, 0, 0 };
+  uae_u32 flags;
+	unsigned int pos;
+	unsigned int chunklen, len2;
+	char *s;
 
-    if (!chunk)
-	return;
+  if (!chunk)
+  	return;
 
-    /* chunk name */
-    fwrite (name, 1, 4, f);
-    /* chunk size */
-    dst = &tmp[0];
-    save_u32 (len + 4 + 4 + 4);
-    fwrite (&tmp[0], 1, 4, f);
-    /* chunk flags */
-    dst = &tmp[0];
-    save_u32 (0);
-    fwrite (&tmp[0], 1, 4, f);
-    /* chunk data */
-    fwrite (chunk, 1, len, f);
-    /* alignment */
-    len = 4 - (len & 3);
-    if (len)
-	fwrite (zero, 1, len, f);
+  if (compress < 0) {
+  	zfile_fwrite (chunk, 1, len, f);
+  	return;
+  }
+
+  /* chunk name */
+	s = ua (name);
+	zfile_fwrite (s, 1, 4, f);
+	xfree (s);
+  pos = zfile_ftell (f);
+  /* chunk size */
+  dst = &tmp[0];
+  chunklen = len + 4 + 4 + 4;
+  save_u32 (chunklen);
+  zfile_fwrite (&tmp[0], 1, 4, f);
+  /* chunk flags */
+  flags = 0;
+  dst = &tmp[0];
+  save_u32 (flags | compress);
+  zfile_fwrite (&tmp[0], 1, 4, f);
+  /* chunk data */
+  if (compress) {
+  	int tmplen = len;
+  	size_t opos;
+  	dst = &tmp[0];
+  	save_u32 (len);
+  	opos = zfile_ftell (f);
+  	zfile_fwrite (&tmp[0], 1, 4, f);
+  	len = zfile_zcompress (f, chunk, len);
+  	if (len > 0) {
+	    zfile_fseek (f, pos, SEEK_SET);
+	    dst = &tmp[0];
+	    save_u32 (len + 4 + 4 + 4 + 4);
+	    zfile_fwrite (&tmp[0], 1, 4, f);
+	    zfile_fseek (f, 0, SEEK_END);
+  	} else {
+	    len = tmplen;
+	    compress = 0;
+	    zfile_fseek (f, opos, SEEK_SET);
+	    dst = &tmp[0];
+	    save_u32 (flags);
+	    zfile_fwrite (&tmp[0], 1, 4, f);
+  	}
+  }
+  if (!compress)
+  	zfile_fwrite (chunk, 1, len, f);
+  /* alignment */
+  len2 = 4 - (len & 3);
+  if (len2)
+  	zfile_fwrite (zero, 1, len2, f);
+
+	write_log (_T("Chunk '%s' chunk size %u (%u)\n"), name, chunklen, len);
 }
 
-static void save_chunk_compressed (FILE *f, uae_u8 *chunk, long len, const char *name)
+static uae_u8 *restore_chunk (struct zfile *f, TCHAR *name, unsigned int *len, unsigned int *totallen, size_t *filepos)
 {
+  uae_u8 tmp[6], dummy[4], *mem, *src;
+  uae_u32 flags;
+  int len2;
 
-	void *tmp=malloc(len);
-	long outSize=len;
-	compress2((Bytef *)tmp, (uLongf *)&outSize, (const Bytef *)chunk, (uLong)len, Z_COMPRESSION_LEVEL);
-	save_chunk(f,(uae_u8*)tmp,outSize,name);
-	free(tmp);
+  *totallen = 0;
+  /* chunk name */
+	zfile_fread (tmp, 1, 4, f);
+	tmp[4] = 0;
+	au_copy (name, 5, (char*)tmp);
+  /* chunk size */
+  zfile_fread (tmp, 1, 4, f);
+  src = tmp;
+  len2 = restore_u32 () - 4 - 4 - 4;
+  if (len2 < 0)
+  	len2 = 0;
+  *len = len2;
+  if (len2 == 0) {
+	  *filepos = zfile_ftell (f);
+	  return 0;
+  }
+
+  /* chunk flags */
+  zfile_fread (tmp, 1, 4, f);
+  src = tmp;
+  flags = restore_u32 ();
+  *totallen = *len;
+  if (flags & 1) {
+  	zfile_fread (tmp, 1, 4, f);
+  	src = tmp;
+  	*totallen = restore_u32();
+  	*filepos = zfile_ftell (f) - 4 - 4 - 4;
+  	len2 -= 4;
+  } else {
+    *filepos = zfile_ftell (f) - 4 - 4;
+  }
+  /* chunk data.  RAM contents will be loaded during the reset phase,
+     no need to malloc multiple megabytes here.  */
+  if (_tcscmp (name, _T("CRAM")) != 0
+  	&& _tcscmp (name, _T("BRAM")) != 0
+  	&& _tcscmp (name, _T("FRAM")) != 0
+  	&& _tcscmp (name, _T("ZRAM")) != 0
+  	&& _tcscmp (name, _T("PRAM")) != 0
+  	&& _tcscmp (name, _T("A3K1")) != 0
+		&& _tcscmp (name, _T("A3K2")) != 0
+		&& _tcscmp (name, _T("BORO")) != 0
+	)
+  {
+  	/* extra bytes at the end needed to handle old statefiles that now have new fields */
+	  mem = xcalloc (uae_u8, *totallen + 100); 
+	  if (!mem)
+	  	return NULL;
+	  if (flags & 1) {
+	    zfile_zuncompress (mem, *totallen, f, len2);
+	  } else {
+	    zfile_fread (mem, 1, len2, f);
+	  }
+  } else {
+	  mem = 0;
+	  zfile_fseek (f, len2, SEEK_CUR);
+  }
+
+  /* alignment */
+  len2 = 4 - (len2 & 3);
+  if (len2)
+  	zfile_fread (dummy, 1, len2, f);
+  return mem;
 }
 
-static uae_u8 *restore_chunk (FILE *f, char *name, long *len, long *filepos)
+void restore_ram (size_t filepos, uae_u8 *memory)
 {
-    uae_u8 tmp[4], dummy[4], *mem, *src;
-    uae_u32 flags;
-    long len2;
-
-    /* chunk name */
-    fread (name, 1, 4, f);
-    name[4] = 0;
-    /* chunk size */
-    fread (tmp, 1, 4, f);
+  uae_u8 tmp[8];
+  uae_u8 *src = tmp;
+  int size, fullsize;
+  uae_u32 flags;
+    
+  if (filepos == 0 || memory == NULL)
+  	return;
+  zfile_fseek (savestate_file, filepos, SEEK_SET);
+  zfile_fread (tmp, 1, sizeof tmp, savestate_file);
+  size = restore_u32();
+  flags = restore_u32();
+  size -= 4 + 4 + 4;
+  if (flags & 1) {
+    zfile_fread (tmp, 1, 4, savestate_file);
     src = tmp;
-    len2 = restore_u32 () - 4 - 4 - 4;
-    if (len2 < 0)
-	len2 = 0;
-    *len = len2;
-    if (len2 == 0)
-	return 0;
-
-    /* chunk flags */
-    fread (tmp, 1, 4, f);
-    src = tmp;
-    flags = restore_u32 ();
-
-    *filepos = ftell (f);
-    /* chunk data.  RAM contents will be loaded during the reset phase,
-       no need to malloc multiple megabytes here.  */
-    if (strcmp (name, "CRAM") != 0
-	&& strcmp (name, "BRAM") != 0
-	&& strcmp (name, "FRAM") != 0
-	&& strcmp (name, "ZRAM") != 0)
-    {
-	mem = (uae_u8 *)malloc (len2);
-	fread (mem, 1, len2, f);
-    } else {
-	mem = 0;
-	fseek (f, len2, SEEK_CUR);
-    }
-
-    /* alignment */
-    len2 = 4 - (len2 & 3);
-    if (len2)
-	fread (dummy, 1, len2, f);
-    return mem;
+    fullsize = restore_u32();
+    size -= 4;
+    zfile_zuncompress (memory, fullsize, savestate_file, size);
+  } else {
+    zfile_fread (memory, 1, size, savestate_file);
+  }
 }
 
 static void restore_header (uae_u8 *src)
 {
-    char *emuname, *emuversion, *description;
+  TCHAR *emuname, *emuversion, *description;
 
-    restore_u32();
-    emuname = restore_string ();
-    emuversion = restore_string ();
-    description = restore_string ();
-    write_log ("Saved with: '%s %s', description: '%s'\n",
-	emuname,emuversion,description);
-    free (description);
-    free (emuversion);
-    free (emuname);
+  restore_u32();
+  emuname = restore_string ();
+  emuversion = restore_string ();
+  description = restore_string ();
+	write_log (_T("Saved with: '%s %s', description: '%s'\n"),
+  	emuname,emuversion,description);
+  xfree (description);
+  xfree (emuversion);
+  xfree (emuname);
 }
 
 /* restore all subsystems */
 
-void restore_state (char *filename)
+#ifdef __LIBRETRO__
+void restore_state (void)
+#else
+void restore_state (const TCHAR *filename)
+#endif
 {
-    FILE *f;
-    uae_u8 *chunk,*end;
-    char name[5];
-    long len;
-    long filepos;
-    int i=0;
+  struct zfile *f;
+  uae_u8 *chunk,*end;
+  TCHAR name[5];
+	unsigned int len, totallen;
+  size_t filepos, filesize;
+	int z3num, z2num;
 
-#ifdef DEBUG_SAVESTATE
-    puts("-->restore_state");fflush(stdout);
+  chunk = 0;
+#ifdef __LIBRETRO__
+	f = retro_deserialize_file;
+#else
+	f = zfile_fopen (filename, _T("rb"), ZFD_NORMAL);
 #endif
-    chunk = 0;
-    f = fopen (filename, "rb");
-    if (!f)
-	goto error;
+  if (!f)
+  	goto error;
+  zfile_fseek (f, 0, SEEK_END);
+  filesize = zfile_ftell (f);
+  zfile_fseek (f, 0, SEEK_SET);
+  savestate_state = STATE_RESTORE;
 
-    chunk = restore_chunk (f, name, &len, &filepos);
-    if (!chunk || memcmp (name, "ASF ", 4)) {
-	write_log ("%s is not an AmigaStateFile\n",filename);
-	goto error;
-    }
-    savestate_file = f;
-    restore_header (chunk);
-    free (chunk);
-    savestate_state = STATE_RESTORE;
-    for (;;) {
-	chunk = restore_chunk (f, name, &len, &filepos);
-	write_log ("Chunk '%s' size %d\n", name, len);
-#ifdef DEBUG_SAVESTATE
-	puts(name);fflush(stdout);
+  chunk = restore_chunk (f, name, &len, &totallen, &filepos);
+#ifdef __LIBRETRO__
+  if (!chunk || _tcsncmp (name, _T("ASF "), 4)) {
+		write_log (_T("STATERESTORE libretro serialization data is not an AmigaStateFile\n"));
+  	goto error;
+  }
+	write_log (_T("STATERESTORE libretro serialization data:\n"));
+#else
+  if (!chunk || _tcsncmp (name, _T("ASF "), 4)) {
+		write_log (_T("%s is not an AmigaStateFile\n"), filename);
+  	goto error;
+  }
+	write_log (_T("STATERESTORE: '%s'\n"), filename);
 #endif
-	if (!strcmp (name, "END "))
+	set_config_changed ();
+  savestate_file = f;
+  restore_header (chunk);
+  xfree (chunk);
+	devices_restore_start();
+	z2num = z3num = 0;
+  for (;;) {
+  	name[0] = 0;
+  	chunk = end = restore_chunk (f, name, &len, &totallen, &filepos);
+		write_log (_T("Chunk '%s' size %u (%u)\n"), name, len, totallen);
+  	if (!_tcscmp (name, _T("END "))) {
 	    break;
-	{
-		if (i&1)
-			gui_show_window_bar(i/2, 10, 1);
-		if (i<20)
-			i++;
-	}
-	if (!strcmp (name, "CRAM")) {
-	    restore_cram (len, filepos);
-	    continue;
-	}
-	else if (!strcmp (name, "BRAM")) {
-	    restore_bram (len, filepos);
-	    continue;
-	} else if (!strcmp (name, "FRAM")) {
-	    restore_fram (len, filepos);
-	    continue;
-	} else if (!strcmp (name, "ZRAM")) {
-#if !( defined(PANDORA) || defined(ANDROIDSDL) )
-	    restore_zram (len, filepos);
-#endif
-	    continue;
-	}
-
-	if (!strcmp (name, "CPU "))
-	    end = restore_cpu (chunk);
-	else if (!strcmp (name, "AGAC"))
-	    end = restore_custom_agacolors (chunk);
-	else if (!strcmp (name, "SPR0"))
-	    end = restore_custom_sprite (chunk, 0);
-	else if (!strcmp (name, "SPR1"))
-	    end = restore_custom_sprite (chunk, 1);
-	else if (!strcmp (name, "SPR2"))
-	    end = restore_custom_sprite (chunk, 2);
-	else if (!strcmp (name, "SPR3"))
-	    end = restore_custom_sprite (chunk, 3);
-	else if (!strcmp (name, "SPR4"))
-	    end = restore_custom_sprite (chunk, 4);
-	else if (!strcmp (name, "SPR5"))
-	    end = restore_custom_sprite (chunk, 5);
-	else if (!strcmp (name, "SPR6"))
-	    end = restore_custom_sprite (chunk, 6);
-	else if (!strcmp (name, "SPR7"))
-	    end = restore_custom_sprite (chunk, 7);
-	else if (!strcmp (name, "CIAA"))
-	    end = restore_cia (0, chunk);
-	else if (!strcmp (name, "CIAB"))
-	    end = restore_cia (1, chunk);
-	else if (!strcmp (name, "CHIP"))
-	    end = restore_custom (chunk);
-	else if (!strcmp (name, "AUD0"))
-	    end = restore_audio (chunk, 0);
-	else if (!strcmp (name, "AUD1"))
-	    end = restore_audio (chunk, 1);
-	else if (!strcmp (name, "AUD2"))
-	    end = restore_audio (chunk, 2);
-	else if (!strcmp (name, "AUD3"))
-	    end = restore_audio (chunk, 3);
-	else if (!strcmp (name, "DISK"))
-	    end = restore_floppy (chunk);
-	else if (!strcmp (name, "DSK0"))
-	    end = restore_disk (0, chunk);
-	else if (!strcmp (name, "DSK1"))
-	    end = restore_disk (1, chunk);
-	else if (!strcmp (name, "DSK2"))
-	    end = restore_disk (2, chunk);
-	else if (!strcmp (name, "DSK3"))
-	    end = restore_disk (3, chunk);
-	else if (!strcmp (name, "EXPA"))
-	    end = restore_expansion (chunk);
-	else if (!strcmp (name, "AKIK"))
-	    end = akiko_restore_state (chunk);
-	else if (!strcmp (name, "ROM "))
-	    end = restore_rom (chunk);
-	else
-	    write_log ("unknown chunk '%s' size %d bytes\n", name, len);
-	if (len != end - chunk)
-	    write_log ("Chunk '%s' total size %d bytes but read %d bytes!\n",
-		       name, len, end - chunk);
-	free (chunk);
     }
-    gui_show_window_bar(10, 10, 1);
-#ifdef DEBUG_SAVESTATE
-    puts("-->OK");fflush(stdout);
-    printf("RESTORED state=%X, flags=%X, PC=%X\n",savestate_state,_68k_spcflags,_68k_getpc());fflush(stdout);
+		if (!_tcscmp (name, _T("CRAM"))) {
+	    restore_cram (totallen, filepos);
+	    continue;
+		} else if (!_tcscmp (name, _T("BRAM"))) {
+	    restore_bram (totallen, filepos);
+	    continue;
+		} else if (!_tcscmp (name, _T("A3K1"))) {
+			restore_a3000lram (totallen, filepos);
+			continue;
+		} else if (!_tcscmp (name, _T("A3K2"))) {
+			restore_a3000hram (totallen, filepos);
+			continue;
+#ifdef AUTOCONFIG
+		} else if (!_tcscmp (name, _T("FRAM"))) {
+			restore_fram (totallen, filepos, z2num++);
+	    continue;
+		} else if (!_tcscmp (name, _T("ZRAM"))) {
+			restore_zram (totallen, filepos, z3num++);
+	    continue;
+  	} else if (!_tcscmp (name, _T("BORO"))) {
+	    restore_bootrom (totallen, filepos);
+	    continue;
 #endif
-    return;
+#ifdef PICASSO96
+		} else if (!_tcscmp (name, _T("PRAM"))) {
+	    restore_pram (totallen, filepos);
+	    continue;
+#endif
+		} else if (!_tcscmp (name, _T("CPU "))) {
+	    end = restore_cpu (chunk);
+		} else if (!_tcscmp (name, _T("CPUX")))
+	  	end = restore_cpu_extra (chunk);
+#ifdef FPUEMU
+  	else if (!_tcscmp (name, _T("FPU ")))
+	    end = restore_fpu (chunk);
+#endif
+	  else if (!_tcscmp (name, _T("AGAC")))
+	    end = restore_custom_agacolors (chunk);
+		else if (!_tcscmp (name, _T("SPR0")))
+	    end = restore_custom_sprite (0, chunk);
+		else if (!_tcscmp (name, _T("SPR1")))
+	    end = restore_custom_sprite (1, chunk);
+		else if (!_tcscmp (name, _T("SPR2")))
+	    end = restore_custom_sprite (2, chunk);
+		else if (!_tcscmp (name, _T("SPR3")))
+	    end = restore_custom_sprite (3, chunk);
+		else if (!_tcscmp (name, _T("SPR4")))
+	    end = restore_custom_sprite (4, chunk);
+		else if (!_tcscmp (name, _T("SPR5")))
+	    end = restore_custom_sprite (5, chunk);
+		else if (!_tcscmp (name, _T("SPR6")))
+	    end = restore_custom_sprite (6, chunk);
+		else if (!_tcscmp (name, _T("SPR7")))
+	    end = restore_custom_sprite (7, chunk);
+		else if (!_tcscmp (name, _T("CIAA")))
+	    end = restore_cia (0, chunk);
+		else if (!_tcscmp (name, _T("CIAB")))
+	    end = restore_cia (1, chunk);
+		else if (!_tcscmp (name, _T("CHIP")))
+	    end = restore_custom (chunk);
+		else if (!_tcscmp (name, _T("CINP")))
+			end = restore_input (chunk);
+		else if (!_tcscmp (name, _T("CHPX")))
+			end = restore_custom_extra (chunk);
+  	else if (!_tcscmp (name, _T("AUD0")))
+	    end = restore_audio (0, chunk);
+		else if (!_tcscmp (name, _T("AUD1")))
+	    end = restore_audio (1, chunk);
+		else if (!_tcscmp (name, _T("AUD2")))
+	    end = restore_audio (2, chunk);
+		else if (!_tcscmp (name, _T("AUD3")))
+	    end = restore_audio (3, chunk);
+		else if (!_tcscmp (name, _T("BLIT")))
+	    end = restore_blitter (chunk);
+		else if (!_tcscmp (name, _T("BLTX")))
+  		end = restore_blitter_new (chunk);
+		else if (!_tcscmp (name, _T("DISK")))
+	    end = restore_floppy (chunk);
+		else if (!_tcscmp (name, _T("DSK0")))
+	    end = restore_disk (0, chunk);
+		else if (!_tcscmp (name, _T("DSK1")))
+	    end = restore_disk (1, chunk);
+		else if (!_tcscmp (name, _T("DSK2")))
+	    end = restore_disk (2, chunk);
+		else if (!_tcscmp (name, _T("DSK3")))
+	    end = restore_disk (3, chunk);
+		else if (!_tcscmp (name, _T("DSD0")))
+	  	end = restore_disk2 (0, chunk);
+		else if (!_tcscmp (name, _T("DSD1")))
+	  	end = restore_disk2 (1, chunk);
+		else if (!_tcscmp (name, _T("DSD2")))
+	  	end = restore_disk2 (2, chunk);
+		else if (!_tcscmp (name, _T("DSD3")))
+	  	end = restore_disk2 (3, chunk);
+		else if (!_tcscmp (name, _T("KEYB")))
+	    end = restore_keyboard (chunk);
+#ifdef AUTOCONFIG
+		else if (!_tcscmp (name, _T("EXPA")))
+	    end = restore_expansion (chunk);
+#endif
+		else if (!_tcscmp (name, _T("ROM ")))
+	    end = restore_rom (chunk);
+#ifdef PICASSO96
+		else if (!_tcscmp (name, _T("P96 ")))
+	    end = restore_p96 (chunk);
+#endif
+#ifdef ACTION_REPLAY
+		else if (!_tcscmp (name, _T("ACTR")))
+			end = restore_action_replay (chunk);
+		else if (!_tcscmp (name, _T("HRTM")))
+			end = restore_hrtmon (chunk);
+#endif
+#ifdef FILESYS
+		else if (!_tcscmp (name, _T("FSYS")))
+	    end = restore_filesys (chunk);
+		else if (!_tcscmp (name, _T("FSYC")))
+	    end = restore_filesys_common (chunk);
+#endif
+#ifdef CD32
+		else if (!_tcscmp (name, _T("CD32")))
+			end = restore_akiko (chunk);
+#endif
+#ifdef CDTV
+		else if (!_tcscmp(name, _T("CDTV")))
+		end = restore_cdtv(chunk);
+		else if (!_tcscmp(name, _T("DMAC")))
+		end = restore_cdtv_dmac(chunk);
+#endif
+		else if (!_tcscmp (name, _T("GAYL")))
+			end = restore_gayle (chunk);
+		else if (!_tcscmp (name, _T("IDE ")))
+			end = restore_gayle_ide (chunk);
+		else if (!_tcsncmp (name, _T("CDU"), 3))
+			end = restore_cd (name[3] - '0', chunk);
+		else if (!_tcsncmp (name, _T("EXPI"), 4))
+			end = restore_expansion_info(chunk);
 
-  error:
-#ifdef DEBUG_SAVESTATE
-    puts("-->ERROR");fflush(stdout);
+	  else {
+	    end = chunk + len;
+			write_log (_T("unknown chunk '%s' size %d bytes\n"), name, len);
+	  }
+	  if (end == NULL)
+			write_log (_T("Chunk '%s', size %d bytes was not accepted!\n"),
+	      name, len);
+  	else if (totallen != end - chunk)
+			write_log (_T("Chunk '%s' total size %d bytes but read %ld bytes!\n"),
+	      name, totallen, end - chunk);
+  	xfree (chunk);
+  }
+#ifndef __LIBRETRO__
+	target_addtorecent (filename, 0);
 #endif
-    savestate_state = 0;
-    savestate_file = 0;
-    if (chunk)
-	free (chunk);
-    if (f)
-	fclose (f);
+  return;
+
+error:
+  savestate_state = 0;
+  savestate_file = 0;
+  if (chunk)
+  	xfree (chunk);
+#ifdef __LIBRETRO__
+	if (retro_deserialize_file)
+	{
+		zfile_fclose (retro_deserialize_file);
+		retro_deserialize_file = NULL;
+	}
+#else
+  if (f)
+  	zfile_fclose (f);
+#endif
 }
 
 void savestate_restore_finish (void)
 {
-    if (savestate_state != STATE_RESTORE)
-	return;
-#ifdef DEBUG_SAVESTATE
-    printf("-->savestate_restore_finish state=%X, flags=%X, PC=%X\n",savestate_state,_68k_spcflags,_68k_getpc());fflush(stdout);
+	if (!isrestore ())
+  	return;
+#ifdef __LIBRETRO__
+	if (retro_deserialize_file)
+	{
+		zfile_fclose (retro_deserialize_file);
+		retro_deserialize_file = NULL;
+	}
+#else
+  zfile_fclose (savestate_file);
 #endif
-    fclose (savestate_file);
-    resume_sound();
-    update_audio();
-    savestate_file = 0;
-    savestate_state = 0;
-//    unset_special(SPCFLAG_BRK);
-    notice_screen_contents_lost();
-    gui_set_message("Restored", 50);
+  savestate_file = 0;
+  restore_cpu_finish();
+	restore_audio_finish ();
+	restore_disk_finish ();
+	restore_akiko_finish ();
+#ifdef CDTV
+	restore_cdtv_finish();
+#endif
+#ifdef PICASSO96
+	restore_p96_finish ();
+#endif
+	restore_cia_finish ();
+	savestate_state = 0;
+	init_hz_normal();
+	audio_activate ();
+}
+
+/* 1=compressed,2=not compressed,3=ram dump,4=audio dump */
+void savestate_initsave (const TCHAR *filename, int mode, int nodialogs, bool save)
+{
+  if (filename == NULL) {
+	  savestate_fname[0] = 0;
+	  savestate_docompress = 0;
+	  savestate_nodialogs = 0;
+	  return;
+  }
+  if (savestate_fname != filename)
+    _tcscpy (savestate_fname, filename);
+  savestate_docompress = (mode == 1) ? 1 : 0;
+  savestate_nodialogs = nodialogs;
+	new_blitter = false;
+}
+
+static void save_rams (struct zfile *f, int comp)
+{
+  uae_u8 *dst;
+  int len;
+
+  dst = save_cram (&len);
+	save_chunk (f, dst, len, _T("CRAM"), comp);
+  dst = save_bram (&len);
+  save_chunk (f, dst, len, _T("BRAM"), comp);
+	dst = save_a3000lram (&len);
+	save_chunk (f, dst, len, _T("A3K1"), comp);
+	dst = save_a3000hram (&len);
+	save_chunk (f, dst, len, _T("A3K2"), comp);
+#ifdef AUTOCONFIG
+	for (int i = 0; i < MAX_RAM_BOARDS; i++) {
+    dst = save_fram (&len, i);
+	  save_chunk (f, dst, len, _T("FRAM"), comp);
+	}
+	for (int i = 0; i < MAX_RAM_BOARDS; i++) {
+    dst = save_zram (&len, i);
+    save_chunk (f, dst, len, _T("ZRAM"), comp);
+	}
+  dst = save_bootrom (&len);
+	save_chunk (f, dst, len, _T("BORO"), comp);
+#endif
+#ifdef PICASSO96
+  dst = save_pram (&len);
+	save_chunk (f, dst, len, _T("PRAM"), comp);
+#endif
 }
 
 /* Save all subsystems  */
 
-void save_state (char *filename, const char *description)
+static int save_state_internal (struct zfile *f, const TCHAR *description, int comp, bool savepath)
 {
-    uae_u8 header[256];
-    char tmp[32];
-    uae_u8 *dst;
-    FILE *f;
-    int len,i;
-    char name[5];
+  uae_u8 endhunk[] = { 'E', 'N', 'D', ' ', 0, 0, 0, 8 };
+  uae_u8 header[1000];
+  TCHAR tmp[100];
+  uae_u8 *dst;
+  TCHAR name[5];
+	int i, len;
 
-#ifdef DEBUG_SAVESTATE
-    printf("-->save_state('%s','%s'\n",filename,description);fflush(stdout);
+	write_log (_T("STATESAVE (%s):\n"), f ? zfile_getname (f) : _T("<internal>"));
+  dst = header;
+  save_u32 (0);
+  save_string(_T("UAE"));
+  _stprintf (tmp, _T("%d.%d.%d"), UAEMAJOR, UAEMINOR, UAESUBREV);
+  save_string (tmp);
+  save_string (description);
+	save_chunk (f, header, dst-header, _T("ASF "), 0);
+
+  dst = save_cpu (&len, 0);
+	save_chunk (f, dst, len, _T("CPU "), 0);
+  xfree (dst);
+
+  dst = save_cpu_extra (&len, 0);
+  save_chunk (f, dst, len, _T("CPUX"), 0);
+  xfree (dst);
+
+#ifdef FPUEMU
+  dst = save_fpu (&len, 0);
+	save_chunk (f, dst, len, _T("FPU "), 0);
+  xfree (dst);
 #endif
-    f = fopen (filename, "wb");
-    if (!f)
-	return;
 
-    gui_show_window_bar(0, 10, 0);
-#ifdef DEBUG_SAVESTATE
-    puts("--> save CPU");fflush(stdout);
-#endif
-    dst = header;
-    save_u32 (0);
-    save_string("UAE");
-    snprintf (tmp, 32, "%d.%d.%d", UAEMAJOR, UAEMINOR, UAESUBREV);
-    save_string (tmp);
-    save_string (description);
-    save_chunk (f, header, dst-header, "ASF ");
-
-    dst = save_cpu (&len);
-    save_chunk (f, dst, len, "CPU ");
-    free (dst);
-
-    gui_show_window_bar(1, 10, 0);
-#ifdef DEBUG_SAVESTATE
-    puts("--> save DSK");fflush(stdout);
-#endif
-    strcpy(name, "DSKx");
-    for (i = 0; i < 4; i++) {
-	dst = save_disk (i, &len);
-	if (dst) {
+  _tcscpy(name, _T("DSKx"));
+  for (i = 0; i < 4; i++) {
+  	dst = save_disk (i, &len, 0, savepath);
+  	if (dst) {
 	    name[3] = i + '0';
-	    save_chunk (f, dst, len, name);
-	    free (dst);
+	    save_chunk (f, dst, len, name, 0);
+	    xfree (dst);
+  	}
+  }
+	_tcscpy(name, _T("DSDx"));
+	for (i = 0; i < 4; i++) {
+		dst = save_disk2 (i, &len, 0);
+		if (dst) {
+			name[3] = i + '0';
+			save_chunk (f, dst, len, name, comp);
+			xfree (dst);
+		}
 	}
-    }
-    dst = save_floppy (&len);
-    save_chunk (f, dst, len, "DISK");
-    free (dst);
 
-    gui_show_window_bar(2, 10, 0);
-#ifdef DEBUG_SAVESTATE
-    puts("--> save CHIP");fflush(stdout);
-#endif
-    dst = save_custom (&len);
-    save_chunk (f, dst, len, "CHIP");
-    free (dst);
+  dst = save_floppy (&len, 0);
+	save_chunk (f, dst, len, _T("DISK"), 0);
+  xfree (dst);
 
-    gui_show_window_bar(3, 10, 0);
-#ifdef DEBUG_SAVESTATE
-    puts("--> save AGAC");fflush(stdout);
-#endif
-    dst = save_custom_agacolors (&len);
-    save_chunk (f, dst, len, "AGAC");
-    free (dst);
+  dst = save_custom (&len, 0, 0);
+	save_chunk (f, dst, len, _T("CHIP"), 0);
+  xfree (dst);
 
-    gui_show_window_bar(4, 10, 0);
-#ifdef DEBUG_SAVESTATE
-    puts("--> save SPR");fflush(stdout);
-#endif
-    strcpy (name, "SPRx");
-    for (i = 0; i < 8; i++) {
-	dst = save_custom_sprite (&len, i);
-	name[3] = i + '0';
-	save_chunk (f, dst, len, name);
-	free (dst);
-    }
+	dst = save_custom_extra (&len, 0);
+	save_chunk (f, dst, len, _T("CHPX"), 0);
+	xfree (dst);
 
-    gui_show_window_bar(5, 10, 0);
-#ifdef DEBUG_SAVESTATE
-    puts("--> save AUD");fflush(stdout);
-#endif
-    strcpy (name, "AUDx");
-    for (i = 0; i < 4; i++) {
-	dst = save_audio (&len, i);
-	name[3] = i + '0';
-	save_chunk (f, dst, len, name);
-	free (dst);
-    }
+  dst = save_blitter_new (&len, 0);
+	save_chunk (f, dst, len, _T("BLTX"), 0);
+  xfree (dst);
+  if (new_blitter == false) {
+	  dst = save_blitter (&len, 0);
+		save_chunk (f, dst, len, _T("BLIT"), 0);
+	  xfree (dst);
+  }
 
-    gui_show_window_bar(6, 10, 0);
-#ifdef DEBUG_SAVESTATE
-    puts("--> save CIA");fflush(stdout);
-#endif
-    dst = save_cia (0, &len);
-    save_chunk (f, dst, len, "CIAA");
-    free (dst);
+	dst = save_input (&len, 0);
+	save_chunk (f, dst, len, _T("CINP"), 0);
+	xfree (dst);
 
-    dst = save_cia (1, &len);
-    save_chunk (f, dst, len, "CIAB");
-    free (dst);
+  dst = save_custom_agacolors (&len, 0);
+	save_chunk (f, dst, len, _T("AGAC"), 0);
+  xfree (dst);
 
-    gui_show_window_bar(7, 10, 0);
-#ifdef DEBUG_SAVESTATE
-    puts("--> save EXPA");fflush(stdout);
-#endif
-    dst = save_expansion (&len);
-    save_chunk (f, dst, len, "EXPA");
-    free (dst);
-    dst = akiko_save_state (&len);
-    save_chunk (f, dst, len, "AKIK");
-    free (dst);
-    dst = save_cram (&len);
-    save_chunk_compressed (f, dst, len, "CRAM");
-    dst = save_bram (&len);
-    save_chunk (f, dst, len, "BRAM");
-    dst = save_fram (&len);
-    save_chunk (f, dst, len, "FRAM");
-#if !( defined(PANDORA) || defined(ANDROIDSDL) )
-    dst = save_zram (&len);
-    save_chunk (f, dst, len, "ZRAM");
-#else
-    save_chunk (f, 0, 0, "ZRAM");
-#endif
+	_tcscpy (name, _T("SPRx"));
+  for (i = 0; i < 8; i++) {
+  	dst = save_custom_sprite (i, &len, 0);
+  	name[3] = i + '0';
+  	save_chunk (f, dst, len, name, 0);
+  	xfree (dst);
+  }
 
-    gui_show_window_bar(8, 10, 0);
-#ifdef DEBUG_SAVESTATE
-    puts("--> save ROM");fflush(stdout);
+	_tcscpy (name, _T("AUDx"));
+  for (i = 0; i < 4; i++) {
+  	dst = save_audio (i, &len, 0);
+  	name[3] = i + '0';
+  	save_chunk (f, dst, len, name, 0);
+  	xfree (dst);
+  }
+
+  dst = save_cia (0, &len, 0);
+	save_chunk (f, dst, len, _T("CIAA"), 0);
+  xfree (dst);
+
+  dst = save_cia (1, &len, 0);
+	save_chunk (f, dst, len, _T("CIAB"), 0);
+  xfree (dst);
+
+  dst = save_keyboard (&len, NULL);
+	save_chunk (f, dst, len, _T("KEYB"), 0);
+  xfree (dst);
+
+#ifdef AUTOCONFIG
+	dst = save_expansion_info(&len, 0);
+	save_chunk(f, dst, len, _T("EXPI"), 0);
+  dst = save_expansion (&len, 0);
+  save_chunk (f, dst, len, _T("EXPA"), 0);
+  xfree (dst);
 #endif
-    dst = save_rom (1, &len);
-    do {
-	if (!dst)
+#ifdef PICASSO96
+	dst = save_p96 (&len, 0);
+	save_chunk (f, dst, len, _T("P96 "), 0);
+#endif
+  save_rams (f, comp);
+
+  dst = save_rom (1, &len, 0);
+  do {
+  	if (!dst)
 	    break;
-	save_chunk (f, dst, len, "ROM ");
-	free (dst);
-    } while ((dst = save_rom (0, &len)));
+		save_chunk (f, dst, len, _T("ROM "), 0);
+  	xfree (dst);
+  } while ((dst = save_rom (0, &len, 0)));
 
-    gui_show_window_bar(9, 10, 0);
-#ifdef DEBUG_SAVESTATE
-    puts("--> save END");fflush(stdout);
+#ifdef CD32
+	dst = save_akiko (&len, NULL);
+	save_chunk (f, dst, len, _T("CD32"), 0);
+	xfree (dst);
 #endif
-    fwrite ("END ", 1, 4, f);
-    fwrite ("\0\0\0\08", 1, 4, f);
-    write_log ("Save of '%s' complete\n", filename);
-    fclose (f);
+#ifdef CDTV
+	dst = save_cdtv(&len, NULL);
+	save_chunk(f, dst, len, _T("CDTV"), 0);
+	xfree(dst);
+	dst = save_cdtv_dmac(&len, NULL);
+	save_chunk(f, dst, len, _T("DMAC"), 0);
+	xfree(dst);
+#endif
+#ifdef ACTION_REPLAY
+	dst = save_action_replay (&len, NULL);
+	save_chunk (f, dst, len, _T("ACTR"), comp);
+	dst = save_hrtmon (&len, NULL);
+	save_chunk (f, dst, len, _T("HRTM"), comp);
+#endif
+#ifdef FILESYS
+  dst = save_filesys_common (&len);
+  if (dst) {
+		save_chunk (f, dst, len, _T("FSYC"), 0);
+#ifdef __LIBRETRO__
+		xfree (dst);
+#endif
+    for (i = 0; i < nr_units (); i++) {
+    	dst = save_filesys (i, &len);
+    	if (dst) {
+				save_chunk (f, dst, len, _T("FSYS"), 0);
+  	    xfree (dst);
+    	}
+    }
+  }
+#endif
+	dst = save_gayle (&len, NULL);
+	if (dst) {
+		save_chunk (f, dst, len, _T("GAYL"), 0);
+		xfree(dst);
+	}
+	for (i = 0; i < 4; i++) {
+		dst = save_gayle_ide (i, &len, NULL);
+		if (dst) {
+			save_chunk (f, dst, len, _T("IDE "), 0);
+			xfree (dst);
+		}
+	}
 
-    gui_show_window_bar(10, 10, 0);
-    notice_screen_contents_lost();
-#ifdef DEBUG_SAVESTATE
-    printf("SAVED state=%X, flags=%X, PC=%X\n",savestate_state,_68k_spcflags,_68k_getpc());fflush(stdout);
+	for (i = 0; i < MAX_TOTAL_SCSI_DEVICES; i++) {
+		dst = save_cd (i, &len);
+		if (dst) {
+			_stprintf (name, _T("CDU%d"), i);
+			save_chunk (f, dst, len, name, 0);
+		}
+	}
+
+  zfile_fwrite (endhunk, 1, 8, f);
+
+  return 1;
+}
+
+#ifdef __LIBRETRO__
+struct zfile *save_state (const TCHAR *description, uae_u64 size)
+#else
+int save_state (const TCHAR *filename, const TCHAR *description)
+#endif
+{
+	struct zfile *f;
+#ifdef __LIBRETRO__
+	int comp = 0;
+	savestate_nodialogs = 1;
+#else
+  int comp = savestate_docompress;
+#endif
+
+  if (!savestate_nodialogs) {
+	  state_incompatible_warn();
+	  if (!save_filesys_cando()) {
+			gui_message (_T("Filesystem active. Try again later."));
+#ifdef __LIBRETRO__
+	    return NULL;
+#else
+	    return -1;
+#endif
+  	}
+  }
+	new_blitter = false;
+  savestate_nodialogs = 0;
+  custom_prepare_savestate ();
+#ifdef __LIBRETRO__
+	f = zfile_fopen_empty (NULL, description, size);
+#else
+	f = zfile_fopen (filename, _T("w+b"), 0);
+#endif
+  if (!f)
+#ifdef __LIBRETRO__
+  	return NULL;
+#else
+  	return 0;
+#endif
+	int v = save_state_internal (f, description, comp, true);
+#ifdef __LIBRETRO__
+  if (v)
+    write_log (_T("STATESAVE libretro serialization complete\n"));
+  savestate_state = 0;
+  zfile_fseek (f, 0, SEEK_SET);
+  return f;
+#else
+  if (v)
+    write_log (_T("Save of '%s' complete\n"), filename);
+  zfile_fclose (f);
+  savestate_state = 0;
+	return v;
 #endif
 }
+
+bool savestate_check (void)
+{
+	if (savestate_state == STATE_DORESTORE) {
+		savestate_state = STATE_RESTORE;
+		return true;
+	}
+	return false;
+}
+
 
 /*
 
@@ -560,7 +993,7 @@ This is very similar to IFF-fileformat
 Every hunk must end to 4 byte boundary,
 fill with zero bytes if needed
 
-version 0.7
+version 0.8
 
 HUNK HEADER (beginning of every hunk)
 
@@ -581,213 +1014,259 @@ HEADER
 
 CPU
 
-         "CPU "
+	 "CPU "
 
-        CPU model               4 (68000,68010 etc..)
-        CPU typeflags           bit 0=EC-model or not
-        D0-D7                   8*4=32
-        A0-A6                   7*4=32
-        PC                      4
-        prefetch address        4
-        prefetch data           4
-        USP                     4
-        ISP                     4
-        SR/CCR                  2
-        flags                   4 (bit 0=CPU was HALTed)
+	CPU model               4 (68000,68010,68020,68030,68040,68060)
+	CPU typeflags           bit 0=EC-model or not, bit 31 = clock rate included
+	D0-D7                   8*4=32
+	A0-A6                   7*4=32
+	PC                      4
+	unused			4
+	68000 prefetch (IRC)    2
+	68000 prefetch (IR)     2
+	USP                     4
+	ISP                     4
+	SR/CCR                  2
+	flags                   4 (bit 0=CPU was HALTed)
 
-        CPU specific registers
+	CPU specific registers
 
-        68000: SR/CCR is last saved register
-        68010: save also DFC,SFC and VBR
-        68020: all 68010 registers and CAAR,CACR and MSP
-        etc..
+	68000: SR/CCR is last saved register
+	68010: save also DFC,SFC and VBR
+	68020: all 68010 registers and CAAR,CACR and MSP
+	etc..
 
-        DFC                     4 (010+)
-        SFC                     4 (010+)
-        VBR                     4 (010+)
+	68010+:
 
-        CAAR                    4 (020-030)
-        CACR                    4 (020+)
-        MSP                     4 (020+)
+	DFC                     4
+	SFC                     4
+	VBR                     4
 
-MMU (when and if MMU is supported in future..)
+	68020+:
 
-        MMU model               4 (68851,68030,68040)
+	CAAR                    4
+	CACR                    4
+	MSP                     4
 
-        // 68040 fields
+	68030+:
 
-        ITT0                    4
-        ITT1                    4
-        DTT0                    4
-        DTT1                    4
-        URP                     4
-        SRP                     4
-        MMUSR                   4
-        TC                      2
+	AC0                     4
+	AC1                     4
+	ACUSR                   2
+	TT0                     4
+	TT1                     4
 
-		
+	68040+:
+
+	ITT0                    4
+	ITT1                    4
+	DTT0                    4
+	DTT1                    4
+	TCR                     4
+	URP                     4
+	SRP                     4
+
+	68060:
+
+	BUSCR                   4
+	PCR                     4
+
+        All:
+
+	Clock in KHz            4 (only if bit 31 in flags)
+	                        4 (spare, only if bit 31 in flags)
+
+
 FPU (only if used)
 
 	"FPU "
 
-        FPU model               4 (68881 or 68882)
-        FPU typeflags           4 (keep zero)
+	FPU model               4 (68881/68882/68040/68060)
+	FPU typeflags           4 (bit 31 = clock rate included)
+	FP0-FP7                 4+4+2 (80 bits)
+	FPCR                    4
+	FPSR                    4
+	FPIAR                   4
 
-        FP0-FP7                 4+2 (80 bits)
-        FPCR                    4
-        FPSR                    4
-        FPIAR                   4
+	Clock in KHz            4 (only if bit 31 in flags)
+	                        4 (spare, only if bit 31 in flags)
+
+MMU (when and if MMU is supported in future..)
+
+"MMU "
+
+MMU model               4 (68040)
+flags			4 (none defined yet)
 
 CUSTOM CHIPS
 
-        "CHIP"
+	"CHIP"
 
-        chipset flags   4      OCS=0,ECSAGNUS=1,ECSDENISE=2,AGA=4
-                               ECSAGNUS and ECSDENISE can be combined
+	chipset flags   4      OCS=0,ECSAGNUS=1,ECSDENISE=2,AGA=4
+			       ECSAGNUS and ECSDENISE can be combined
 
-        DFF000-DFF1FF   352    (0x120 - 0x17f and 0x0a0 - 0xdf excluded)
+	DFF000-DFF1FF   352    (0x120 - 0x17f and 0x0a0 - 0xdf excluded)
 
-        sprite registers (0x120 - 0x17f) saved with SPRx chunks
-        audio registers (0x0a0 - 0xdf) saved with AUDx chunks
+	sprite registers (0x120 - 0x17f) saved with SPRx chunks
+	audio registers (0x0a0 - 0xdf) saved with AUDx chunks
 
 AGA COLORS
 
-        "AGAC"
+	"AGAC"
 
-        AGA color               8 banks * 32 registers *
-        registers               LONG (XRGB) = 1024
+	AGA color               8 banks * 32 registers *
+	registers               LONG (XRGB) = 1024
 
 SPRITE
 
-        "SPR0" - "SPR7"
+	"SPR0" - "SPR7"
 
 
-        SPRxPT                  4
-        SPRxPOS                 2
-        SPRxCTL                 2
-        SPRxDATA                2
-        SPRxDATB                2
-        AGA sprite DATA/DATB    3 * 2 * 2
-        sprite "armed" status   1
+	SPRxPT                  4
+	SPRxPOS                 2
+	SPRxCTL                 2
+	SPRxDATA                2
+	SPRxDATB                2
+	AGA sprite DATA/DATB    3 * 2 * 2
+	sprite "armed" status   1
 
-        sprites maybe armed in non-DMA mode
-        use bit 0 only, other bits are reserved
+	sprites maybe armed in non-DMA mode
+	use bit 0 only, other bits are reserved
 
 
 AUDIO
-        "AUD0" "AUD1" "AUD2" "AUD3"
+	"AUD0" "AUD1" "AUD2" "AUD3"
 
-        audio state             1
-        machine mode
-        AUDxVOL                 1
+	audio state             1
+	machine mode
+	AUDxVOL                 1
 	irq?                    1
 	data_written?           1
-        internal AUDxLEN        2
-        AUDxLEN                 2
+	internal AUDxLEN        2
+	AUDxLEN                 2
 	internal AUDxPER        2
 	AUDxPER                 2
-        internal AUDxLC         4
+	internal AUDxLC         4
 	AUDxLC                  4
 	evtime?                 4
 
 BLITTER
 
-        "BLIT"
+	"BLIT"
 
-        internal blitter state
+	internal blitter state
 
-        blitter running         1
-        anything else?
+	flags                   4
+	bit 0=blitter active
+	bit 1=fill carry bit
+	internal ahold          4
+	internal bhold          4
+	internal hsize          2
+	internal vsize          2
 
 CIA
 
-        "CIAA" and "CIAB"
+	"CIAA" and "CIAB"
 
-        BFE001-BFEF01   16*1 (CIAA)
-        BFD000-BFDF00   16*1 (CIAB)
+	BFE001-BFEF01   16*1 (CIAA)
+	BFD000-BFDF00   16*1 (CIAB)
 
-        internal registers
+	internal registers
 
-        IRQ mask (ICR)  1 BYTE
-        timer latches   2 timers * 2 BYTES (LO/HI)
-        latched tod     3 BYTES (LO/MED/HI)
-        alarm           3 BYTES (LO/MED/HI)
-        flags           1 BYTE
-                        bit 0=tod latched (read)
-                        bit 1=tod stopped (write)
+	IRQ mask (ICR)  1 BYTE
+	timer latches   2 timers * 2 BYTES (LO/HI)
+	latched tod     3 BYTES (LO/MED/HI)
+	alarm           3 BYTES (LO/MED/HI)
+	flags           1 BYTE
+			bit 0=tod latched (read)
+			bit 1=tod stopped (write)
 	div10 counter	1 BYTE
 
 FLOPPY DRIVES
 
-        "DSK0" "DSK1" "DSK2" "DSK3"
+	"DSK0" "DSK1" "DSK2" "DSK3"
 
-        drive state
+	drive state
 
-        drive ID-word           4
-        state                   1 (bit 0: motor on, bit 1: drive disabled)
-        rw-head track           1
-        dskready                1
-        id-mode                 1 (ID mode bit number 0-31)
-        floppy information
+	drive ID-word           4
+	state                   1 (bit 0: motor on, bit 1: drive disabled, bit 2: current id bit)
+	rw-head track           1
+	dskready                1
+	id-mode                 1 (ID mode bit number 0-31)
+	floppy information
 
-        bits from               4
-        beginning of track
-        CRC of disk-image       4 (used during restore to check if image
-                                  is correct)
-        disk-image              null-terminated
-        file name
+	bits from               4
+	beginning of track
+	CRC of disk-image       4 (used during restore to check if image
+				  is correct)
+	disk-image              null-terminated
+	file name
 
-INTERNAL FLOPPY CONTROLLER STATUS
+INTERNAL FLOPPY	CONTROLLER STATUS
 
-        "DISK"
+	"DISK"
 
-        current DMA word        2
-        DMA word bit offset     1
-        WORDSYNC found          1 (no=0,yes=1)
-        hpos of next bit        1
-        DSKLENGTH status        0=off,1=written once,2=written twice
+	current DMA word        2
+	DMA word bit offset     1
+	WORDSYNC found          1 (no=0,yes=1)
+	hpos of next bit        1
+	DSKLENGTH status        0=off,1=written once,2=written twice
+	unused                  2
 
-RAM SPACE 
+RAM SPACE
 
-        "xRAM" (CRAM = chip, BRAM = bogo, FRAM = fast, ZFRAM = Z3)
+	"xRAM" (CRAM = chip, BRAM = bogo, FRAM = fast, ZRAM = Z3, P96 = RTG RAM, A3K1/A3K2 = MB RAM)
 
-        start address           4 ("bank"=chip/slow/fast etc..)
-        of RAM "bank"
-        RAM "bank" size         4
-        RAM flags               4
-        RAM "bank" contents
+	start address           4 ("bank"=chip/slow/fast etc..)
+	of RAM "bank"
+	RAM "bank" size         4
+	RAM flags               4 (bit 0 = zlib compressed)
+	RAM "bank" contents
 
 ROM SPACE
 
-        "ROM "
+	"ROM "
 
-        ROM start               4
-        address
-        size of ROM             4
-        ROM type                4 KICK=0
-        ROM flags               4
-        ROM version             2
-        ROM revision            2
-        ROM CRC                 4 see below
-        ROM-image               null terminated, see below
-        ID-string
-        ROM contents            (Not mandatory, use hunk size to check if
-                                this hunk contains ROM data or not)
+	ROM start               4
+	address
+	size of ROM             4
+	ROM type                4 KICK=0
+	ROM flags               4
+	ROM version             2
+	ROM revision            2
+	ROM CRC                 4 see below
+	ROM-image ID-string     null terminated, see below
+	path to rom image
+	ROM contents            (Not mandatory, use hunk size to check if
+				this hunk contains ROM data or not)
 
-        Kickstart ROM:
-         ID-string is "Kickstart x.x"
-         ROM version: version in high word and revision in low word
-         Kickstart ROM version and revision can be found from ROM start
-         + 12 (version) and +14 (revision)
+	Kickstart ROM:
+	 ID-string is "Kickstart x.x"
+	 ROM version: version in high word and revision in low word
+	 Kickstart ROM version and revision can be found from ROM start
+	 + 12 (version) and +14 (revision)
 
-        ROM version and CRC is only meant for emulator to automatically
-        find correct image from its ROM-directory during state restore.
+	ROM version and CRC is only meant for emulator to automatically
+	find correct image from its ROM-directory during state restore.
 
-        Usually saving ROM contents is not good idea.
+	Usually saving ROM contents is not good idea.
 
+ACTION REPLAY
+
+	"ACTR"
+
+	Model (1,2,3)		4
+	path to rom image
+	RAM space		(depends on model)
+	ROM CRC                 4
+
+  "CDx "
+
+  Flags               4 (bit 0 = scsi, bit 1 = ide, bit 2 = image)
+  Path                  (for example image file or drive letter)
 
 END
-        hunk "END " ends, remember hunk size 8!
+	hunk "END " ends, remember hunk size 8!
 
 
 EMULATOR SPECIFIC HUNKS

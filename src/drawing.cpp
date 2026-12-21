@@ -5,10 +5,8 @@
   *
   * Copyright 1995-2000 Bernd Schmidt
   * Copyright 1995 Alessandro Bissacco
-  * Copyright 2000,2001 Toni Wilen
+  * Copyright 2000-2008 Toni Wilen
   */
-
-#define UNROLL_PFIELD
 
 /* There are a couple of concepts of "coordinates" in this file.
    - DIW coordinates
@@ -30,92 +28,56 @@
 
 #include "sysconfig.h"
 #include "sysdeps.h"
+
 #include <ctype.h>
 #include <assert.h>
-#include "config.h"
-#ifdef __PSP2__
-#include "vita_filters.h"
-#endif
-#include "uae.h"
+
 #include "options.h"
-#include "thread.h"
-#include "memory-uae.h"
+#include "td-sdl/thread.h"
+#include "uae.h"
+#include "memory.h"
 #include "custom.h"
-#include "m68k/m68k_intrf.h"
+#include "newcpu.h"
 #include "xwin.h"
 #include "autoconf.h"
 #include "gui.h"
+#include "picasso96.h"
 #include "drawing.h"
 #include "savestate.h"
-#include "sound.h"
-#include "debug_uae4all.h"
-#include <sys/time.h>
-#include <time.h>
-#include "menu_config.h"
-#include "menu.h"
+#include "statusline.h"
+#include "cd32_fmv.h"
+#include "audio.h"
+#include "devices.h"
 
-#ifdef USE_DRAWING_EXTRA_INLINE
-#define _INLINE_ __inline__
-#else
-#define _INLINE_ 
-#endif
+#define RENDER_SIGNAL_PARTIAL 1
+#define RENDER_SIGNAL_FRAME_DONE 2
+#define RENDER_SIGNAL_QUIT 3
+static uae_thread_id render_tid = 0;
+static smp_comm_pipe *volatile render_pipe = 0;
+static uae_sem_t render_sem = 0;
 
-#define GFXVIDINFO_PIXBYTES 2
-//#define GFXVIDINFO_WIDTH 320
-//#if defined(__PSP2__) || defined(__SWITCH__)
-//#define GFXVIDINFO_HEIGHT 240
-//#else
-#define GFXVIDINFO_HEIGHT 286
-//#endif
-#define MAXBLOCKLINES 286
-//#define VISIBLE_LEFT_BORDER 72
-//#define VISIBLE_RIGHT_BORDER 392
-//#define LINETOSCR_X_ADJUST_BYTES 144
+extern int sprite_buffer_res;
+int lores_shift;
 
-static int var_GFXVIDINFO_WIDTH = 320;
-static int var_VISIBLE_LEFT_BORDER = 73;
-static int var_VISIBLE_RIGHT_BORDER = 393;
-static int var_LINETOSCR_X_ADJUST_BYTES = 144;
+static void pfield_set_linetoscr(void);
 
-static char screenshot_filename_default[255] = { "" };
-char *screenshot_filename = (char *) &screenshot_filename_default[0];
-
-int init_display_area_auto(int newWidth)
+static void lores_set(int lores)
 {
-	int max_units = max_diwlastword;
-	if (!displayAutoMode)
-		return 0;
-	if (max_units < 2)
-		max_units = 412;
-	if (prSDLScreen != NULL) {
-		int pitch_units = (int)(prSDLScreen->pitch / GFXVIDINFO_PIXBYTES);
-		int surface_units = mainMenu_displayHires ? (pitch_units >> 1) : pitch_units;
-		if (surface_units < max_units)
-			max_units = surface_units;
-	}
-	if (max_units < 1)
-		max_units = 1;
-	var_GFXVIDINFO_WIDTH = max_units;
-	var_VISIBLE_LEFT_BORDER = 0;
-	var_VISIBLE_RIGHT_BORDER = max_units;
-	var_LINETOSCR_X_ADJUST_BYTES = 0;
-	return 1;
+	int old = lores_shift;
+	lores_shift = lores;
+	if (lores_shift != old)
+		pfield_set_linetoscr();
 }
 
-// newWidth is always in LORES
-void InitDisplayArea(int newWidth)
+static void lores_reset (void)
 {
-	int deltaToBorder = newWidth - 320;
-
-	if (init_display_area_auto (newWidth))
-		return;
-
-	var_GFXVIDINFO_WIDTH = newWidth;
-	var_VISIBLE_LEFT_BORDER = 73 - (deltaToBorder >> 1);
-	var_VISIBLE_RIGHT_BORDER = 393 + (deltaToBorder >> 1);
-	var_LINETOSCR_X_ADJUST_BYTES = GFXVIDINFO_PIXBYTES * var_VISIBLE_LEFT_BORDER;
+	lores_set(currprefs.gfx_resolution);
+  sprite_buffer_res = (aga_mode) ? RES_SUPERHIRES : RES_LORES;
+  if (sprite_buffer_res > currprefs.gfx_resolution)
+	  sprite_buffer_res = currprefs.gfx_resolution;
 }
 
+bool aga_mode; /* mirror of chipset_mask & CSMASK_AGA */
 
 /* The shift factor to apply when converting between Amiga coordinates and window
    coordinates.  Zero if the resolution is the same, positive if window coordinates
@@ -123,10 +85,23 @@ void InitDisplayArea(int newWidth)
    coordinates have a lower resolution (i.e. we're shrinking the image).  */
 static int res_shift;
 
-static int interlace_seen = 0;
-extern int drawfinished;
 
-extern SDL_Surface *prSDLScreen;
+#if defined(__LIBRETRO__)
+#include "libretro-core.h"
+extern unsigned int retrow,retroh;
+typedef struct sdl_surface {
+	int w;
+	int h;
+	int pitch;
+	unsigned char *pixels;
+}SDL_Surface ;
+
+SDL_Surface *prSDLScreen;
+#endif
+
+static int linedbl;
+
+int interlace_seen;
 
 /* Lookup tables for dual playfields.  The dblpf_*1 versions are for the case
    that playfield 1 has the priority, dbplpf_*2 are used if playfield 2 has
@@ -135,195 +110,146 @@ extern SDL_Surface *prSDLScreen;
    to contain two 16 bit words, with the appropriate mask if pf1 is in the
    foreground being at bit offset 0, the one used if pf2 is in front being at
    offset 16.  */
-static int dblpf_ms1[256], dblpf_ms2[256], dblpf_ms[256];
+static int dblpf_ms1[256], dblpf_ms2[256];
 static int dblpf_ind1[256], dblpf_ind2[256];
+
 static int dblpf_2nd1[256], dblpf_2nd2[256];
-static int dblpf_ind1_aga[256], dblpf_ind2_aga[256];
-static int dblpfofs[] = { 0, 2, 4, 8, 16, 32, 64, 128 };
-static uae_u32 clxtab[256];
+
+static const int dblpfofs[] = { 0, 2, 4, 8, 16, 32, 64, 128 };
 
 static int sprite_col_nat[65536];
 static int sprite_col_at[65536];
 static int sprite_bit[65536];
+static uae_u32 clxtab[256];
 
 /* Video buffer description structure. Filled in by the graphics system
  * dependent code. */
+struct vidbuf_description gfxvidinfo;
+
 /* OCS/ECS color lookup table. */
 xcolnr xcolors[4096];
+
+static uae_u8 spritepixels[MAX_PIXELS_PER_LINE * 2];
+static int sprite_first_x, sprite_last_x;
+
 /* AGA mode color lookup tables */
+#if !defined(ARMV6T2) && !defined(CPU_AARCH64)
 unsigned int xredcolors[256], xgreencolors[256], xbluecolors[256];
+#endif
+static int dblpf_ind1_aga[256], dblpf_ind2_aga[256];
 
 struct color_entry colors_for_drawing;
+static struct color_entry direct_colors_for_drawing;
+
+static xcolnr *p_acolors;
+static xcolnr *p_xcolors;
 
 /* The size of these arrays is pretty arbitrary; it was chosen to be "more
    than enough".  The coordinates used for indexing into these arrays are
    almost, but not quite, Amiga coordinates (there's a constant offset).  */
-union {
-    /* Let's try to align this thing. */
-    double uupzuq;
-    long int cruxmedo;
-    uae_u8 apixels[MAX_PIXELS_PER_LINE * 2];
-    uae_u16 apixels_w[MAX_PIXELS_PER_LINE * 2 / 2];
-    uae_u32 apixels_l[MAX_PIXELS_PER_LINE * 2 / 4];
-} pixdata UAE4ALL_ALIGN;
+static union pixdata_u {
+  uae_u8 apixels[MAX_PIXELS_PER_LINE * 2];
+  uae_u16 apixels_w[MAX_PIXELS_PER_LINE * 2 / sizeof (uae_u16)];
+  uae_u32 apixels_l[MAX_PIXELS_PER_LINE * 2 / sizeof (uae_u32)];
+} pixdata;
 
 uae_u16 spixels[MAX_SPR_PIXELS];
+
 /* Eight bits for every pixel.  */
 union sps_union spixstate;
 
-static uae_u32 ham_linebuf[MAX_PIXELS_PER_LINE * 2];
-static uae_u8 spriteagadpfpixels[MAX_PIXELS_PER_LINE * 2]; /* AGA dualplayfield sprite */
+static uae_u16 ham_linebuf[MAX_PIXELS_PER_LINE * 2];
 
-char *xlinebuffer;
+static uae_u8 *xlinebuffer;
+
+#define MAX_VIDHEIGHT 270
 
 static int *amiga2aspect_line_map, *native2amiga_line_map;
-static char *row_map[gfxHeight + 1] UAE4ALL_ALIGN;
+static uae_u8 **row_map;
+static uae_u8 row_tmp[MAX_PIXELS_PER_LINE * 32 / 8];
 static int max_drawn_amiga_line;
 
-/* line_draw_funcs: pfield_do_linetoscr, pfield_do_fill_line */
+/* line_draw_funcs: pfield_do_linetoscr, pfield_do_fill_line, decode_ham */
 typedef void (*line_draw_func)(int, int);
 
-#define LINE_UNDECIDED 1
-#define LINE_DECIDED 2
-#define LINE_DONE 7
-
+static bool screenlocked = false;
+static int next_line_to_render = 0;
 static int linestate_first_undecided = 0;
+static bool nextline_as_previous = false;
 
-uae_u8 line_data[(MAXVPOS + 1) * 2][MAX_PLANES * MAX_WORDS_PER_LINE * 2] UAE4ALL_ALIGN;
+uae_u8 line_data[(MAXVPOS + 2) * 2][MAX_PLANES * MAX_WORDS_PER_LINE * 2];
 
-/* Centering variables.  */
-static int min_diwstart, max_diwstop;
+/* The visible window: VISIBLE_LEFT_BORDER contains the left border of the visible
+   area, VISIBLE_RIGHT_BORDER the right border.  These are in window coordinates.  */
+static int visible_left_border, visible_right_border;
+
+static int linetoscr_x_adjust_pixbytes, linetoscr_x_adjust_pixels;
 static int thisframe_y_adjust;
 static int thisframe_y_adjust_real, max_ypos_thisframe, min_ypos_for_screen;
-static int extra_y_adjust;
-int moveX = 0, moveY = 0;
 
-int displayAutoMode = 0;
-struct AutoDisplayRect autoDisplayRect;
-static int auto_display_timer = 0;
-static int auto_display_status_width = 0;
-static int auto_display_area_lines = 0;
-static struct AutoDisplayRect last_cleared_auto_rect;
-int auto_display_needs_clear = 1;
-
-void reset_auto_display (void)
-{
-    autoDisplayRect.left = 0;
-    autoDisplayRect.width = 0;
-    autoDisplayRect.top = 0;
-    autoDisplayRect.height = 0;
-    autoDisplayRect.hires = 0;
-    autoDisplayRect.valid = 0;
-    auto_display_timer = 0;
-    auto_display_status_width = 0;
-    auto_display_area_lines = 0;
-    auto_display_needs_clear = 1;
-    memset(&last_cleared_auto_rect, 0, sizeof(last_cleared_auto_rect));
-}
-
-/* A frame counter that forces a redraw after at least one skipped frame in
-   interlace mode.  */
-static int last_redraw_point;
 
 /* These are generated by the drawing code from the line_decisions array for
    each line that needs to be drawn.  These are basically extracted out of
    bit fields in the hardware registers.  */
-static int bplehb, bplham, bpldualpf, bpldualpfpri, bpldualpf2of, bplplanecnt, bplres;
-static int plf1pri, plf2pri, bplxor;
+static int bplehb, bplham, bpldualpf, bpldualpfpri, bpldualpf2of, bplplanecnt, ecsshres;
+static int bplbypass;
+static int bplres;
+static int plf1pri, plf2pri, bplxor, bpland;
 static uae_u32 plf_sprite_mask;
-static int sbasecol[2];
+static uae_u32 plf_sprite_mask_n16;
+static int sbasecol[2] = { 16, 16 };
 
-int framecnt = 0, fs_framecnt = 0;
+bool picasso_requested_on, picasso_requested_forced_on, picasso_on;
 
-/* Calculate idle time (time to wait for vsync) */
-int idletime_frames = 0;
-unsigned long idletime_time = 0;
-int idletime_percent = 0;
-#define IDLETIME_FRAMES 25
-unsigned long time_per_frame = 20000; // Default for PAL (50 Hz): 20000 ns
+int inhibit_frame;
 
-void adjust_idletime(unsigned long ns_waited)
+int framecnt = 0;
+
+STATIC_INLINE void count_frame (void)
 {
-  idletime_frames++;
-  idletime_time += ns_waited;
-  if(idletime_frames >= IDLETIME_FRAMES)
-  {
-    unsigned long ns_per_frames = time_per_frame * idletime_frames * (1 + prefs_gfx_framerate);
-    idletime_percent = idletime_time * 100 / ns_per_frames;
-    if(idletime_percent < 0)
-      idletime_percent = 0;
-    else if(idletime_percent > 100)
-      idletime_percent = 100;
-    idletime_time = 0;
-    idletime_frames = 0;
-  }
+  framecnt++;
+  if(framecnt > currprefs.gfx_framerate)
+		framecnt = 0;
+  if (inhibit_frame)
+    framecnt = 1;
 }
 
-static __inline__ void count_frame (void)
+STATIC_INLINE int xshift (int x, int shift)
 {
-	switch(prefs_gfx_framerate)
-	{
-		case 0: // draw every frame (Limiting is done by waiting for vsync...)
-			fs_framecnt = 0;
-			break;
-			
-		case 1: // draw every second frame
-			fs_framecnt++;
-			if (fs_framecnt > 1)
-				fs_framecnt = 0;
-      break;  
-   }
+  if (shift < 0)
+  	return x >> (-shift);
+  else
+  	return x << shift;
 }
 
 int coord_native_to_amiga_x (int x)
 {
-  if(mainMenu_displayHires)
-  {
-    x += (var_VISIBLE_LEFT_BORDER << 1);
-    return x + 2*DISPLAY_LEFT_SHIFT - 2*DIW_DDF_OFFSET;
-  }
-  else
-  {
-    x += var_VISIBLE_LEFT_BORDER;
-    x <<= 1;
-    return x + 2*DISPLAY_LEFT_SHIFT - 2*DIW_DDF_OFFSET;
-  }
+  x += visible_left_border;
+	x = xshift (x, 1 - lores_shift);
+  return x + 2*DISPLAY_LEFT_SHIFT - 2*DIW_DDF_OFFSET;
 }
 
 int coord_native_to_amiga_y (int y)
 {
-    return native2amiga_line_map[y] + thisframe_y_adjust - minfirstline;
+	return native2amiga_line_map[y] + thisframe_y_adjust - minfirstline;
 }
 
-static __inline__ int res_shift_from_window (int x)
+STATIC_INLINE int res_shift_from_window (int x)
 {
-    if (res_shift >= 0)
+  if (res_shift >= 0)
 		return x >> res_shift;
-    return x << -res_shift;
+  return x << -res_shift;
 }
 
-static __inline__ int res_shift_from_amiga (int x)
+STATIC_INLINE int res_shift_from_amiga (int x)
 {
-    if (res_shift >= 0)
-		return x << res_shift;
-    return x >> -res_shift;
-}
-
-void notice_screen_contents_lost (void)
-{
+  if (res_shift >= 0)
+		return x >> res_shift;
+  return x << -res_shift;
 }
 
 static struct decision *dp_for_drawing;
 static struct draw_info *dip_for_drawing;
-
-/* Record DIW of the current line for use by centering code.  */
-void record_diw_line (int first, int last)
-{
-    if (last > max_diwstop)
-		max_diwstop = last;
-    if (first < min_diwstart)
-		min_diwstart = first;
-}
 
 /*
  * Screen update macros/functions
@@ -334,131 +260,33 @@ void record_diw_line (int first, int last)
    All of these are forced into the visible window (VISIBLE_LEFT_BORDER .. VISIBLE_RIGHT_BORDER).
    PLAYFIELD_START and PLAYFIELD_END are in window coordinates.  */
 static int playfield_start, playfield_end;
-static int real_playfield_start, real_playfield_end;
 static int pixels_offset;
-static int src_pixel, ham_src_pixel;
+static int src_pixel;
 /* How many pixels in window coordinates which are to the left of the left border.  */
 static int unpainted;
-static int seen_sprites;
 
-#define TYPE uae_u16
-
-#define LNAME linetoscr_16
-#define SRC_INC 1
-#define HDOUBLE 0
-#define AGA 0
-#include "linetoscr.h"
-
-#define LNAME linetoscr_16_stretch1
-#define SRC_INC 1
-#define HDOUBLE 1
-#define AGA 0
-#include "linetoscr.h"
-
-#define LNAME linetoscr_16_shrink1
-#define SRC_INC 2
-#define HDOUBLE 0
-#define AGA 0
-#include "linetoscr.h"
-
-#define LNAME linetoscr_16_aga
-#define SRC_INC 1
-#define HDOUBLE 0
-#define AGA 1
-#include "linetoscr.h"
-
-#define LNAME linetoscr_16_stretch1_aga
-#define SRC_INC 1
-#define HDOUBLE 1
-#define AGA 1
-#include "linetoscr.h"
-
-#define LNAME linetoscr_16_shrink1_aga
-#define SRC_INC 2
-#define HDOUBLE 0
-#define AGA 1
-#include "linetoscr.h"
-
-static void pfield_do_linetoscr_0_640 (int start, int stop)
+STATIC_INLINE xcolnr getbgc (bool blank)
 {
-	int local_res_shift = 1 - bplres; // stretch LORES, nothing for HIRES, shrink for SUPERHIRES
-	start = start << 1;
-	stop = stop << 1;
-
-	if (currprefs.chipset_mask & CSMASK_AGA)
-	{
-		if (local_res_shift == 0)
-			src_pixel = linetoscr_16_aga (src_pixel, start, stop);
-		else if (local_res_shift == 1)
-			src_pixel = linetoscr_16_stretch1_aga (src_pixel, start, stop);
-		else //if (local_res_shift == -1)
-			src_pixel = linetoscr_16_shrink1_aga (src_pixel, start, stop);
-	}
-	else
-	{
-		if (local_res_shift == 0)
-			src_pixel = linetoscr_16 (src_pixel, start, stop);
-		else if (local_res_shift == 1)
-			src_pixel = linetoscr_16_stretch1 (src_pixel, start, stop);
-		else //if (local_res_shift == -1)
-			src_pixel = linetoscr_16_shrink1 (src_pixel, start, stop);
-	}
+  return (blank || ce_is_borderblank(colors_for_drawing.extra)) ? 0 : colors_for_drawing.acolors[0];
 }
 
-static void pfield_do_linetoscr_0 (int start, int stop)
+static void set_res_shift(int shift)
 {
-	if (currprefs.chipset_mask & CSMASK_AGA)
-	{
-		if (res_shift == 0)
-			src_pixel = linetoscr_16_aga (src_pixel, start, stop);
-		else if (res_shift == 1)
-			src_pixel = linetoscr_16_stretch1_aga (src_pixel, start, stop);
-		else //if (res_shift == -1)
-			src_pixel = linetoscr_16_shrink1_aga (src_pixel, start, stop);
-	}
-	else
-	{
-		if (res_shift == 0)
-			src_pixel = linetoscr_16 (src_pixel, start, stop);
-		else if (res_shift == 1)
-			src_pixel = linetoscr_16_stretch1 (src_pixel, start, stop);
-		else //if (res_shift == -1)
-			src_pixel = linetoscr_16_shrink1 (src_pixel, start, stop);
-	}
+	int old = res_shift;
+	res_shift = shift;
+	if (res_shift != old)
+		pfield_set_linetoscr();
 }
-
-
-static void pfield_do_fill_line_0_640(int start, int stop)
-{
-	uae_u16 *b = &(((uae_u16 *)xlinebuffer)[start << 1]);
-	xcolnr col = colors_for_drawing.acolors[0];
-	int i;
-	int max=(stop-start) << 1;
-	for (i = 0; i < max; i++,b++)
-		*b = col;
-}
-
-static void pfield_do_fill_line_0(int start, int stop)
-{
-	uae_u16 *b = &(((uae_u16 *)xlinebuffer)[start]);
-	xcolnr col = colors_for_drawing.acolors[0];
-	int i;
-	int max=(stop-start);
-	for (i = 0; i < max; i++,b++)
-		*b = col;
-}
-
-static line_draw_func *pfield_do_linetoscr=(line_draw_func *)pfield_do_linetoscr_0;
-static line_draw_func *pfield_do_fill_line=(line_draw_func *)pfield_do_fill_line_0;
 
 /* Initialize the variables necessary for drawing a line.
  * This involves setting up start/stop positions and display window
  * borders.  */
-static _INLINE_ void pfield_init_linetoscr (void)
+static void pfield_init_linetoscr (void)
 {
 	/* First, get data fetch start/stop in DIW coordinates.  */
-	int ddf_left = (dp_for_drawing->plfleft << 1) + DIW_DDF_OFFSET;
-	int ddf_right = (dp_for_drawing->plfright << 1) + DIW_DDF_OFFSET;
+	int ddf_left = dp_for_drawing->plfleft * 2 + DIW_DDF_OFFSET;
+	int ddf_right = dp_for_drawing->plfright * 2 + DIW_DDF_OFFSET;
+	int leftborderhidden;
 
 	/* Compute datafetch start/stop in pixels; native display coordinates.  */
 	int native_ddf_left = coord_hw_to_window_x (ddf_left);
@@ -478,164 +306,453 @@ static _INLINE_ void pfield_init_linetoscr (void)
 	if (linetoscr_diw_end < linetoscr_diw_start)
 		linetoscr_diw_end = linetoscr_diw_start;
 
+	set_res_shift(lores_shift - bplres);
+
 	playfield_start = linetoscr_diw_start;
 	playfield_end = linetoscr_diw_end;
 
-	unpainted = var_VISIBLE_LEFT_BORDER < playfield_start ? 0 : var_VISIBLE_LEFT_BORDER - playfield_start;
-	ham_src_pixel = MAX_PIXELS_PER_LINE + res_shift_from_window (playfield_start - native_ddf_left);
-	unpainted = res_shift_from_window (unpainted);
+	if (playfield_start < visible_left_border)
+		playfield_start = visible_left_border;
+	if (playfield_start > visible_right_border)
+		playfield_start = visible_right_border;
+	if (playfield_end < visible_left_border)
+		playfield_end = visible_left_border;
+	if (playfield_end > visible_right_border)
+		playfield_end = visible_right_border;
 
-	if (playfield_start < var_VISIBLE_LEFT_BORDER)
-		playfield_start = var_VISIBLE_LEFT_BORDER;
-	if (playfield_start > var_VISIBLE_RIGHT_BORDER)
-		playfield_start = var_VISIBLE_RIGHT_BORDER;
-	if (playfield_end < var_VISIBLE_LEFT_BORDER)
-		playfield_end = var_VISIBLE_LEFT_BORDER;
-	if (playfield_end > var_VISIBLE_RIGHT_BORDER)
-		playfield_end = var_VISIBLE_RIGHT_BORDER;
+	if (dp_for_drawing->bordersprite_seen && !ce_is_borderblank(colors_for_drawing.extra) && dip_for_drawing->nr_sprites) {
+		int min = visible_right_border, max = visible_left_border, i;
+		for (i = 0; i < dip_for_drawing->nr_sprites; i++) {
+			int x;
+			x = curr_sprite_entries[dip_for_drawing->first_sprite_entry + i].pos;
+			if (x < min)
+				min = x;
+			x = curr_sprite_entries[dip_for_drawing->first_sprite_entry + i].max;
+			if (x > max)
+				max = x;
+		}
+		min = coord_hw_to_window_x (min >> sprite_buffer_res) + (DIW_DDF_OFFSET << lores_shift);
+		max = coord_hw_to_window_x (max >> sprite_buffer_res) + (DIW_DDF_OFFSET << lores_shift);
 
-	real_playfield_end = playfield_end;
-	real_playfield_start = playfield_start;
+		if (min < playfield_start)
+			playfield_start = min;
+		if (playfield_start < visible_left_border)
+			playfield_start = visible_left_border;
+		if (max > playfield_end)
+			playfield_end = max;
+		if (playfield_end > visible_right_border)
+			playfield_end = visible_right_border;
+	}
 
-	res_shift = -bplres;
+	unpainted = visible_left_border < playfield_start ? 0 : visible_left_border - playfield_start;
+  unpainted = res_shift_from_window (unpainted);
+
+  if (sprite_first_x < sprite_last_x) {
+    uae_u8 *p = spritepixels + sprite_first_x;
+    int len = sprite_last_x - sprite_first_x + 1;
+    /* clear previous sprite data storage line */
+    memset (p, 0, len);
+
+    sprite_last_x = 0;
+    sprite_first_x = MAX_PIXELS_PER_LINE - 1;
+  }
 
 	/* Now, compute some offsets.  */
 	ddf_left -= DISPLAY_LEFT_SHIFT;
 	ddf_left <<= bplres;
 	pixels_offset = MAX_PIXELS_PER_LINE - ddf_left;
 
-	src_pixel = MAX_PIXELS_PER_LINE + res_shift_from_window (playfield_start - native_ddf_left);
-   
+  leftborderhidden = playfield_start - native_ddf_left;
+	src_pixel = MAX_PIXELS_PER_LINE + res_shift_from_window (leftborderhidden);
+
 	if (dip_for_drawing->nr_sprites == 0)
 		return;
-	/* Must clear parts of apixels.  */
+
+	/* We need to clear parts of apixels.  */
 	if (linetoscr_diw_start < native_ddf_left) {
 		int size = res_shift_from_window (native_ddf_left - linetoscr_diw_start);
 		linetoscr_diw_start = native_ddf_left;
-		uae4all_memclr (pixdata.apixels + MAX_PIXELS_PER_LINE - size, size);
+		memset (pixdata.apixels + MAX_PIXELS_PER_LINE - size, 0, size);
 	}
 	if (linetoscr_diw_end > native_ddf_right) {
 		int pos = res_shift_from_window (native_ddf_right - native_ddf_left);
 		int size = res_shift_from_window (linetoscr_diw_end - native_ddf_right);
 		linetoscr_diw_start = native_ddf_left;
-		uae4all_memclr (pixdata.apixels + MAX_PIXELS_PER_LINE + pos, size);
+		memset (pixdata.apixels + MAX_PIXELS_PER_LINE + pos, 0, size);
 	}
 }
 
-static __inline__ void fill_line (void)
+STATIC_INLINE void fill_line_16 (uae_u8 *buf, int start, int stop)
 {
-    //int nints, nrem;
-	unsigned int nints;
-    int *start;
-    xcolnr val;
+	uae_u16 *b = (uae_u16 *)buf;
+	unsigned int i;
+	unsigned int rem = 0;
+	xcolnr col = getbgc (false);
+	if (((uintptr_t)&b[start]) & 3) {
+		b[start++] = (uae_u16) col;
+	}
+	if (start >= stop)
+		return;
+	if (((uintptr_t)&b[stop]) & 3) {
+		rem++;
+		stop--;
+	}
+	for (i = start; i < stop; i += 2) {
+		uae_u32 *b2 = (uae_u32 *)&b[i];
+		*b2 = col;
+	}
+	if (rem) {
+		b[stop] = (uae_u16)col;
+	}
+}
 
-	if(mainMenu_displayHires)
-	{
-		nints = var_GFXVIDINFO_WIDTH;
-		start = (int *)(((char *)xlinebuffer) + ((var_VISIBLE_LEFT_BORDER << 1) * 2));
+static void pfield_do_fill_line (int start, int stop)
+{
+	fill_line_16 (xlinebuffer, start, stop);
+}
+
+STATIC_INLINE void fill_line_border (int lineno)
+{
+	int lastpos = visible_left_border;
+	int endpos = visible_left_border + gfxvidinfo.drawbuffer.outwidth;
+
+	if (lastpos < endpos) {
+		pfield_do_fill_line(lastpos, endpos);
 	}
-	else
-	{
-		nints = (var_GFXVIDINFO_WIDTH + 1) / 2;
-		start = (int *)(((char *)xlinebuffer) + (var_VISIBLE_LEFT_BORDER << 1));
+}
+
+#include "linetoscr.cpp"
+
+/* ECS SuperHires special cases */
+
+#define PUTBPIX(x) buf[dpix] = (x);
+
+static int NOINLINE linetoscr_16_sh_func(int spix, int dpix, int stoppos, int spr)
+{
+	uae_u16 *buf = (uae_u16 *) xlinebuffer;
+
+	while (dpix < stoppos) {
+		uae_u16 spix_val1, spix_val2;
+		uae_u16 v;
+		int off;
+		spix_val1 = pixdata.apixels[spix];
+		spix_val2 = pixdata.apixels[spix + 1];
+		off = ((spix_val2 & 3) * 4) + (spix_val1 & 3) + ((spix_val1 | spix_val2) & 16);
+    if(spritepixels[spix])
+      v = colors_for_drawing.color_regs_ecs[spritepixels[spix]] & 0xccc;
+    else
+  		v = (colors_for_drawing.color_regs_ecs[off] & 0xccc) << 0;
+    ++spix;
+		v |= v >> 2;
+		PUTBPIX(xcolors[v]);
+		dpix++;
+    if(spritepixels[spix])
+      v = colors_for_drawing.color_regs_ecs[spritepixels[spix]] & 0xccc;
+    else
+  		v = (colors_for_drawing.color_regs_ecs[off] & 0x333) << 2;
+    ++spix;
+		v |= v >> 2;
+		PUTBPIX(xcolors[v]);
+		dpix++;
+	}
+	return spix;
+}
+static int linetoscr_16_sh(int spix, int dpix, int stoppos)
+{
+	return linetoscr_16_sh_func(spix, dpix, stoppos, false);
+}
+static int NOINLINE linetoscr_16_shrink1_sh_func(int spix, int dpix, int stoppos, int spr)
+{
+	uae_u16 *buf = (uae_u16 *) xlinebuffer;
+
+	while (dpix < stoppos) {
+		uae_u16 spix_val1, spix_val2;
+		uae_u16 v;
+		int off;
+    if (spritepixels[spix]) {
+      off = spritepixels[spix];
+      spix += 2;
+    } else {
+		  spix_val1 = pixdata.apixels[spix++];
+		  spix_val2 = pixdata.apixels[spix++];
+		  off = ((spix_val2 & 3) * 4) + (spix_val1 & 3) + ((spix_val1 | spix_val2) & 16);
+    }
+	  v = (colors_for_drawing.color_regs_ecs[off] & 0xccc);
+	  v |= v >> 2;
+		PUTBPIX(xcolors[v]);
+		dpix++;
+	}
+	return spix;
+}
+static int linetoscr_16_shrink1_sh(int spix, int dpix, int stoppos)
+{
+	return linetoscr_16_shrink1_sh_func(spix, dpix, stoppos, false);
+}
+static int NOINLINE linetoscr_16_shrink2_sh_func(int spix, int dpix, int stoppos, int spr)
+{
+	uae_u16 *buf = (uae_u16 *) xlinebuffer;
+
+	while (dpix < stoppos) {
+		uae_u16 spix_val1, spix_val2;
+		uae_u16 v;
+		int off;
+    if (spritepixels[spix]) {
+      off = spritepixels[spix];
+      spix += 2;
+    } else {
+		  spix_val1 = pixdata.apixels[spix++];
+		  spix_val2 = pixdata.apixels[spix++];
+		  off = ((spix_val2 & 3) * 4) + (spix_val1 & 3) + ((spix_val1 | spix_val2) & 16);
+    }
+		v = (colors_for_drawing.color_regs_ecs[off] & 0xccc);
+		v |= v >> 2;
+		PUTBPIX(xcolors[v]);
+		spix+=2;
+		dpix++;
+	}
+	return spix;
+}
+static int linetoscr_16_shrink2_sh(int spix, int dpix, int stoppos)
+{
+	return linetoscr_16_shrink2_sh_func(spix, dpix, stoppos, false);
+}
+
+typedef int(*call_linetoscr)(int spix, int dpix, int dpix_end);
+
+static call_linetoscr pfield_do_linetoscr_normal;
+
+static void pfield_do_linetoscr(int start, int stop)
+{
+	src_pixel = pfield_do_linetoscr_normal(src_pixel, start, stop);
+}
+
+static void pfield_set_linetoscr (void)
+{
+	p_acolors = colors_for_drawing.acolors;
+	p_xcolors = xcolors;
+	bpland = 0xff;
+	if (bplbypass) {
+		p_acolors = direct_colors_for_drawing.acolors;
 	}
 
-	val = colors_for_drawing.acolors[0];
-	val |= val << 16;
-	for (; nints >= 8; nints -= 8, start += 8) {
-		*start = val;
-		*(start+1) = val;
-		*(start+2) = val;
-		*(start+3) = val;
-		*(start+4) = val;
-		*(start+5) = val;
-		*(start+6) = val;
-		*(start+7) = val;
+	if (currprefs.chipset_mask & CSMASK_AGA) {
+		if (res_shift == 0) {
+				pfield_do_linetoscr_normal = linetoscr_16_aga;
+		} else if (res_shift == 2) {
+		} else if (res_shift == 1) {
+				pfield_do_linetoscr_normal = linetoscr_16_stretch1_aga;
+		} else if (res_shift == -1) {
+				pfield_do_linetoscr_normal = linetoscr_16_shrink1_aga;
+		} else if (res_shift == -2) {
+				pfield_do_linetoscr_normal = linetoscr_16_shrink2_aga;
+		}
 	}
-	for (; nints > 0; nints--, start++)
-		*start = val;
+
+	if (!(currprefs.chipset_mask & CSMASK_AGA) && ecsshres) {
+		if (res_shift == 0) {
+				pfield_do_linetoscr_normal = linetoscr_16_sh;
+		} else if (res_shift == -1) {
+				pfield_do_linetoscr_normal = linetoscr_16_shrink1_sh;
+		} else if (res_shift == -2) {
+				pfield_do_linetoscr_normal = linetoscr_16_shrink2_sh;
+		}
+	}
+
+	if (!(currprefs.chipset_mask & CSMASK_AGA) && !ecsshres) {
+		if (res_shift == 0) {
+				pfield_do_linetoscr_normal = linetoscr_16;
+		} else if (res_shift == 2) {
+		} else if (res_shift == 1) {
+				pfield_do_linetoscr_normal = linetoscr_16_stretch1;
+		} else if (res_shift == -1) {
+				pfield_do_linetoscr_normal = linetoscr_16_shrink1;
+		}
+	}
 }
 
 static void dummy_worker (int start, int stop)
 {
 }
 
+#if defined(ARMV6T2)
+STATIC_INLINE int DECODE_HAM8_1(int col, int pv)
+{
+  __asm__ (
+    "ubfx    %[pv], %[pv], #3, #5      \n\t"
+    "bfi     %[col], %[pv], #0, #5     \n\t"
+    : [col] "+r" (col) , [pv] "+r" (pv) );
+  return col;
+}
+STATIC_INLINE int DECODE_HAM8_2(int col, int pv)
+{
+  __asm__ (
+    "ubfx    %[pv], %[pv], #3, #5      \n\t"
+    "bfi     %[col], %[pv], #11, #5    \n\t"
+    : [col] "+r" (col) , [pv] "+r" (pv) );
+  return col;
+}
+STATIC_INLINE int DECODE_HAM8_3(int col, int pv)
+{
+  __asm__ (
+    "ubfx    %[pv], %[pv], #2, #6      \n\t"
+    "bfi     %[col], %[pv], #5, #6     \n\t"
+    : [col] "+r" (col) , [pv] "+r" (pv) );
+  return col;
+}
+
+STATIC_INLINE int DECODE_HAM6_1(int col, int pv)
+{
+  __asm__ (
+    "bfi     %[col], %[pv], #1, #4     \n\t"
+    : [col] "+r" (col) : [pv] "r" (pv) );
+  return (col);
+}
+STATIC_INLINE int DECODE_HAM6_2(int col, int pv)
+{
+  __asm__ (
+    "bfi     %[col], %[pv], #12, #4     \n\t"
+    : [col] "+r" (col) : [pv] "r" (pv) );
+  return (col);
+}
+STATIC_INLINE int DECODE_HAM6_3(int col, int pv)
+{
+  __asm__ (
+    "bfi     %[col], %[pv], #7, #4     \n\t"
+    : [col] "+r" (col) : [pv] "r" (pv) );
+  return (col);
+}
+#elif defined(CPU_AARCH64)
+STATIC_INLINE int DECODE_HAM8_1(int col, int pv)
+{
+  __asm__ (
+    "ubfx    %w[pv], %w[pv], #3, #5      \n\t"
+    "bfi     %w[col], %w[pv], #0, #5     \n\t"
+    : [col] "+r" (col) , [pv] "+r" (pv) );
+  return col;
+}
+STATIC_INLINE int DECODE_HAM8_2(int col, int pv)
+{
+  __asm__ (
+    "ubfx    %w[pv], %w[pv], #3, #5      \n\t"
+    "bfi     %w[col], %w[pv], #11, #5    \n\t"
+    : [col] "+r" (col) , [pv] "+r" (pv) );
+  return col;
+}
+STATIC_INLINE int DECODE_HAM8_3(int col, int pv)
+{
+  __asm__ (
+    "ubfx    %w[pv], %w[pv], #2, #6      \n\t"
+    "bfi     %w[col], %w[pv], #5, #6     \n\t"
+    : [col] "+r" (col) , [pv] "+r" (pv) );
+  return col;
+}
+
+STATIC_INLINE int DECODE_HAM6_1(int col, int pv)
+{
+  __asm__ (
+    "bfi     %w[col], %w[pv], #1, #4     \n\t"
+    : [col] "+r" (col) : [pv] "r" (pv) );
+  return (col);
+}
+STATIC_INLINE int DECODE_HAM6_2(int col, int pv)
+{
+  __asm__ (
+    "bfi     %w[col], %w[pv], #12, #4     \n\t"
+    : [col] "+r" (col) : [pv] "r" (pv) );
+  return (col);
+}
+STATIC_INLINE int DECODE_HAM6_3(int col, int pv)
+{
+  __asm__ (
+    "bfi     %w[col], %w[pv], #7, #4     \n\t"
+    : [col] "+r" (col) : [pv] "r" (pv) );
+  return (col);
+}
+#endif
+
 static int ham_decode_pixel;
-static unsigned int ham_lastcolor;
-static unsigned int ham_lastcolor_pix0;
-static int ham_firstpixel_in_line;
+static uae_u16 ham_lastcolor;
 
 /* Decode HAM in the invisible portion of the display (left of VISIBLE_LEFT_BORDER),
-   but don't draw anything in.  This is done to prepare HAM_LASTCOLOR for later,
-   when decode_ham runs.  */
+ * but don't draw anything in.  This is done to prepare HAM_LASTCOLOR for later,
+ * when decode_ham runs.
+ *
+ */
 static void init_ham_decoding (void)
 {
-	int unpainted_amiga = res_shift_from_window (unpainted);
-	ham_decode_pixel = src_pixel;
-	ham_lastcolor = color_reg_get (&colors_for_drawing, 0);
-	ham_firstpixel_in_line = 1;
+  int unpainted_amiga = unpainted;
+
+  ham_decode_pixel = src_pixel;
+	ham_lastcolor = colors_for_drawing.acolors[0];
 	
-	if (! bplham || (bplplanecnt != 6 && ((currprefs.chipset_mask & CSMASK_AGA) == 0 || bplplanecnt != 8))) {
+	if (!bplham) {
 		if (unpainted_amiga > 0) {
 			int pv = pixdata.apixels[ham_decode_pixel + unpainted_amiga - 1];
-			if (currprefs.chipset_mask & CSMASK_AGA)
-				ham_lastcolor = colors_for_drawing.color_regs_aga[pv];
+			if (aga_mode)
+				ham_lastcolor = colors_for_drawing.acolors[pv ^ bplxor];
 			else
-				ham_lastcolor = colors_for_drawing.color_uae_regs_ecs[pv];
+				ham_lastcolor = colors_for_drawing.acolors[pv];
 		}
-	} else if (currprefs.chipset_mask & CSMASK_AGA) {
-		if (bplplanecnt == 8) { /* AGA mode HAM8 */
+	} else if (aga_mode) {
+		if (bplplanecnt >= 7) { /* AGA mode HAM8 */
 			while (unpainted_amiga-- > 0) {
-				if(ham_firstpixel_in_line)
-					ham_lastcolor = ham_lastcolor_pix0;
-				int pv = pixdata.apixels[ham_decode_pixel++];
-				switch (pv & 0x3) {
-					case 0x0: ham_lastcolor = colors_for_drawing.color_regs_aga[pv >> 2]; break;
+				int pv = pixdata.apixels[ham_decode_pixel++] ^ bplxor;
+				switch (pv & 0x3) 
+        {
+					case 0x0: ham_lastcolor = colors_for_drawing.acolors[pv >> 2]; break;
+#if defined(ARMV6T2) || defined(CPU_AARCH64)
+					case 0x1: ham_lastcolor = DECODE_HAM8_1(ham_lastcolor, pv); break;
+					case 0x2: ham_lastcolor = DECODE_HAM8_2(ham_lastcolor, pv); break;
+					case 0x3: ham_lastcolor = DECODE_HAM8_3(ham_lastcolor, pv); break;
+#else
 					case 0x1: ham_lastcolor &= 0xFFFF03; ham_lastcolor |= (pv & 0xFC); break;
 					case 0x2: ham_lastcolor &= 0x03FFFF; ham_lastcolor |= (pv & 0xFC) << 16; break;
 					case 0x3: ham_lastcolor &= 0xFF03FF; ham_lastcolor |= (pv & 0xFC) << 8; break;
-				}
-				if(ham_firstpixel_in_line)
-				{
-					ham_lastcolor_pix0 = ham_lastcolor;
-					ham_firstpixel_in_line = 0;
+#endif
 				}
 			}
-		} else if (bplplanecnt == 6) { /* AGA mode HAM6 */
+		} else { /* AGA mode HAM6 */
 			while (unpainted_amiga-- > 0) {
-				if(ham_firstpixel_in_line)
-					ham_lastcolor = ham_lastcolor_pix0;
-				int pv = pixdata.apixels[ham_decode_pixel++];
-				switch (pv & 0x30) {
-					case 0x00: ham_lastcolor = colors_for_drawing.color_regs_aga[pv]; break;
+				int pv = pixdata.apixels[ham_decode_pixel++] ^ bplxor;
+				uae_u32 pc = ((pv & 0xf) << 0) | ((pv & 0xf) << 4);
+				switch (pv & 0x30) 
+        {
+					case 0x00: ham_lastcolor = colors_for_drawing.acolors[pv]; break;
+#if defined(ARMV6T2) || defined(CPU_AARCH64)
+					case 0x10: ham_lastcolor = DECODE_HAM8_1(ham_lastcolor, pc); break;
+					case 0x20: ham_lastcolor = DECODE_HAM8_2(ham_lastcolor, pc); break;
+					case 0x30: ham_lastcolor = DECODE_HAM8_3(ham_lastcolor, pc); break;
+#else
 					case 0x10: ham_lastcolor &= 0xFFFF00; ham_lastcolor |= (pv & 0xF) << 4; break;
 					case 0x20: ham_lastcolor &= 0x00FFFF; ham_lastcolor |= (pv & 0xF) << 20; break;
 					case 0x30: ham_lastcolor &= 0xFF00FF; ham_lastcolor |= (pv & 0xF) << 12; break;
-				}
-				if(ham_firstpixel_in_line)
-				{
-					ham_lastcolor_pix0 = ham_lastcolor;
-					ham_firstpixel_in_line = 0;
+#endif
 				}
 			}
 		}
 	} else {
-		if (bplplanecnt == 6) { /* OCS/ECS mode HAM6 */
-			while (unpainted_amiga-- > 0) {
-				if(ham_firstpixel_in_line)
-					ham_lastcolor = ham_lastcolor_pix0;
-				int pv = pixdata.apixels[ham_decode_pixel++];
-				switch (pv & 0x30) {
-					case 0x00: ham_lastcolor = colors_for_drawing.color_uae_regs_ecs[pv]; break;
-					case 0x10: ham_lastcolor &= 0xFF0; ham_lastcolor |= (pv & 0xF); break;
-					case 0x20: ham_lastcolor &= 0x0FF; ham_lastcolor |= (pv & 0xF) << 8; break;
-					case 0x30: ham_lastcolor &= 0xF0F; ham_lastcolor |= (pv & 0xF) << 4; break;
-				}
-				if(ham_firstpixel_in_line)
-				{
-					ham_lastcolor_pix0 = ham_lastcolor;
-					ham_firstpixel_in_line = 0;
-				}
+		/* OCS/ECS mode HAM6 */
+		while (unpainted_amiga-- > 0) {
+			int pv = pixdata.apixels[ham_decode_pixel++];
+			switch (pv & 0x30) 
+      {
+				case 0x00: ham_lastcolor = colors_for_drawing.acolors[pv]; break;
+#if defined(ARMV6T2) || defined(CPU_AARCH64)
+				case 0x10: ham_lastcolor = DECODE_HAM6_1(ham_lastcolor, pv); break;
+				case 0x20: ham_lastcolor = DECODE_HAM6_2(ham_lastcolor, pv); break;
+				case 0x30: ham_lastcolor = DECODE_HAM6_3(ham_lastcolor, pv); break;
+#else
+#if 0
+// Looks like uae4arm use a different way for ham intermediate decoding.
+				case 0x10: ham_lastcolor &= 0xFF0; ham_lastcolor |= (pv & 0xF); break;
+				case 0x20: ham_lastcolor &= 0x0FF; ham_lastcolor |= (pv & 0xF) << 8; break;
+				case 0x30: ham_lastcolor &= 0xF0F; ham_lastcolor |= (pv & 0xF) << 4; break;
+#else
+				case 0x10: ham_lastcolor &= 0xFFE1; ham_lastcolor |= (pv & 0xF) << 1; break;
+				case 0x20: ham_lastcolor &= 0x0FFF; ham_lastcolor |= (pv & 0xF) << 12; break;
+				case 0x30: ham_lastcolor &= 0xF87F; ham_lastcolor |= (pv & 0xF) << 7; break;
+#endif
+#endif
 			}
 		}
 	}
@@ -645,103 +762,112 @@ static void decode_ham (int pix, int stoppos)
 {
 	int todraw_amiga = res_shift_from_window (stoppos - pix);
 	
-	if (! bplham || (bplplanecnt != 6 && ((currprefs.chipset_mask & CSMASK_AGA) == 0 || bplplanecnt != 8))) {
+	if (!bplham) {
 		while (todraw_amiga-- > 0) {
 			int pv = pixdata.apixels[ham_decode_pixel];
-			if (currprefs.chipset_mask & CSMASK_AGA)
-				ham_lastcolor = colors_for_drawing.color_regs_aga[pv];
+			if (aga_mode)
+				ham_lastcolor = colors_for_drawing.acolors[pv ^ bplxor];
 			else
-				ham_lastcolor = colors_for_drawing.color_uae_regs_ecs[pv];
+				ham_lastcolor = colors_for_drawing.acolors[pv];
 			
 			ham_linebuf[ham_decode_pixel++] = ham_lastcolor;
 		}
-	} else if (currprefs.chipset_mask & CSMASK_AGA) {
-		if (bplplanecnt == 8) { /* AGA mode HAM8 */
+	} else if (aga_mode) {
+		if (bplplanecnt >= 7) { /* AGA mode HAM8 */
 			while (todraw_amiga-- > 0) {
-				if(ham_firstpixel_in_line)
-					ham_lastcolor = ham_lastcolor_pix0;
-				int pv = pixdata.apixels[ham_decode_pixel];
-				switch (pv & 0x3) {
-					case 0x0: ham_lastcolor = colors_for_drawing.color_regs_aga[pv >> 2]; break;
+				int pv = pixdata.apixels[ham_decode_pixel] ^ bplxor;
+				switch (pv & 0x3) 
+        {
+					case 0x0: ham_lastcolor = colors_for_drawing.acolors[pv >> 2]; break;
+#if defined(ARMV6T2) || defined(CPU_AARCH64)
+					case 0x1: ham_lastcolor = DECODE_HAM8_1(ham_lastcolor, pv); break;
+					case 0x2: ham_lastcolor = DECODE_HAM8_2(ham_lastcolor, pv); break;
+					case 0x3: ham_lastcolor = DECODE_HAM8_3(ham_lastcolor, pv); break;
+#else
 					case 0x1: ham_lastcolor &= 0xFFFF03; ham_lastcolor |= (pv & 0xFC); break;
 					case 0x2: ham_lastcolor &= 0x03FFFF; ham_lastcolor |= (pv & 0xFC) << 16; break;
 					case 0x3: ham_lastcolor &= 0xFF03FF; ham_lastcolor |= (pv & 0xFC) << 8; break;
-				}
-				if(ham_firstpixel_in_line)
-				{
-					ham_lastcolor_pix0 = ham_lastcolor;
-					ham_firstpixel_in_line = 0;
+#endif
 				}
 				ham_linebuf[ham_decode_pixel++] = ham_lastcolor;
 			}
-		} else if (bplplanecnt == 6) { /* AGA mode HAM6 */
+		} else { /* AGA mode HAM6 */
 			while (todraw_amiga-- > 0) {
-				if(ham_firstpixel_in_line)
-					ham_lastcolor = ham_lastcolor_pix0;
-				int pv = pixdata.apixels[ham_decode_pixel];
-				switch (pv & 0x30) {
-					case 0x00: ham_lastcolor = colors_for_drawing.color_regs_aga[pv]; break;
+				int pv = pixdata.apixels[ham_decode_pixel] ^ bplxor;
+				uae_u32 pc = ((pv & 0xf) << 0) | ((pv & 0xf) << 4);
+				switch (pv & 0x30) 
+        {
+					case 0x00: ham_lastcolor = colors_for_drawing.acolors[pv]; break;
+#if defined(ARMV6T2) || defined(CPU_AARCH64)
+					case 0x10: ham_lastcolor = DECODE_HAM8_1(ham_lastcolor, pc); break;
+					case 0x20: ham_lastcolor = DECODE_HAM8_2(ham_lastcolor, pc); break;
+					case 0x30: ham_lastcolor = DECODE_HAM8_3(ham_lastcolor, pc); break;
+#else
 					case 0x10: ham_lastcolor &= 0xFFFF00; ham_lastcolor |= (pv & 0xF) << 4; break;
 					case 0x20: ham_lastcolor &= 0x00FFFF; ham_lastcolor |= (pv & 0xF) << 20; break;
 					case 0x30: ham_lastcolor &= 0xFF00FF; ham_lastcolor |= (pv & 0xF) << 12; break;
-				}
-				if(ham_firstpixel_in_line)
-				{
-					ham_lastcolor_pix0 = ham_lastcolor;
-					ham_firstpixel_in_line = 0;
+#endif
 				}
 				ham_linebuf[ham_decode_pixel++] = ham_lastcolor;
 			}
 		}
 	} else {
-		if (bplplanecnt == 6) { /* OCS/ECS mode HAM6 */
-			while (todraw_amiga-- > 0) {
-				if(ham_firstpixel_in_line)
-					ham_lastcolor = ham_lastcolor_pix0;
-				int pv = pixdata.apixels[ham_decode_pixel];
-				switch (pv & 0x30) {
-					case 0x00: ham_lastcolor = colors_for_drawing.color_uae_regs_ecs[pv]; break;
-					case 0x10: ham_lastcolor &= 0xFF0; ham_lastcolor |= (pv & 0xF); break;
-					case 0x20: ham_lastcolor &= 0x0FF; ham_lastcolor |= (pv & 0xF) << 8; break;
-					case 0x30: ham_lastcolor &= 0xF0F; ham_lastcolor |= (pv & 0xF) << 4; break;
-				}
-				if(ham_firstpixel_in_line)
-				{
-					ham_lastcolor_pix0 = ham_lastcolor;
-					ham_firstpixel_in_line = 0;
-				}
-				ham_linebuf[ham_decode_pixel++] = ham_lastcolor;
+		/* OCS/ECS mode HAM6 */
+		while (todraw_amiga-- > 0) {
+			int pv = pixdata.apixels[ham_decode_pixel];
+			switch (pv & 0x30) 
+      {
+				case 0x00: ham_lastcolor = colors_for_drawing.acolors[pv]; break;
+#if defined(ARMV6T2) || defined(CPU_AARCH64)
+				case 0x10: ham_lastcolor = DECODE_HAM6_1(ham_lastcolor, pv); break;
+				case 0x20: ham_lastcolor = DECODE_HAM6_2(ham_lastcolor, pv); break;
+				case 0x30: ham_lastcolor = DECODE_HAM6_3(ham_lastcolor, pv); break;
+#else
+#if 0
+// Looks like uae4arm use a different way for ham intermediate decoding.
+				case 0x10: ham_lastcolor &= 0xFF0; ham_lastcolor |= (pv & 0xF); break;
+				case 0x20: ham_lastcolor &= 0x0FF; ham_lastcolor |= (pv & 0xF) << 8; break;
+				case 0x30: ham_lastcolor &= 0xF0F; ham_lastcolor |= (pv & 0xF) << 4; break;
+#else
+				case 0x10: ham_lastcolor &= 0xFFE1; ham_lastcolor |= (pv & 0xF) << 1; break;
+				case 0x20: ham_lastcolor &= 0x0FFF; ham_lastcolor |= (pv & 0xF) << 12; break;
+				case 0x30: ham_lastcolor &= 0xF87F; ham_lastcolor |= (pv & 0xF) << 7; break;
+#endif
+#endif
 			}
+			ham_linebuf[ham_decode_pixel++] = ham_lastcolor;
 		}
 	}
 }
 
-static __inline__ void gen_pfield_tables (void)
+static void gen_pfield_tables (void)
 {
 	int i;
 
-    /* For now, the AGA stuff is broken in the dual playfield case. We encode
-     * sprites in dpf mode by ORing the pixel value with 0x80. To make dual
-     * playfield rendering easy, the lookup tables contain are made linear for
-     * values >= 128. That only works for OCS/ECS, though. */
-
 	for (i = 0; i < 256; i++) {
-		int plane1 = (i & 1) | ((i >> 1) & 2) | ((i >> 2) & 4) | ((i >> 3) & 8);
+		int plane1 = ((i >> 0) & 1) | ((i >> 1) & 2) | ((i >> 2) & 4) | ((i >> 3) & 8);
 		int plane2 = ((i >> 1) & 1) | ((i >> 2) & 2) | ((i >> 3) & 4) | ((i >> 4) & 8);
 
-		dblpf_2nd1[i] = plane1 == 0 ? (plane2 == 0 ? 0 : 2) : 1;
-		dblpf_2nd2[i] = plane2 == 0 ? (plane1 == 0 ? 0 : 1) : 2;
+		dblpf_2nd1[i] = plane1 == 0 && plane2 != 0;
+		dblpf_2nd2[i] = plane2 != 0;
 		
 		dblpf_ind1_aga[i] = plane1 == 0 ? plane2 : plane1;
 		dblpf_ind2_aga[i] = plane2 == 0 ? plane1 : plane2;
 		
 		dblpf_ms1[i] = plane1 == 0 ? (plane2 == 0 ? 16 : 8) : 0;
 		dblpf_ms2[i] = plane2 == 0 ? (plane1 == 0 ? 16 : 0) : 8;
-		dblpf_ms[i] = i == 0 ? 16 : 8;
 		if (plane2 > 0)
 			plane2 += 8;
 		dblpf_ind1[i] = i >= 128 ? i & 0x7F : (plane1 == 0 ? plane2 : plane1);
 		dblpf_ind2[i] = i >= 128 ? i & 0x7F : (plane2 == 0 ? plane1 : plane2);
+
+		// Hack for OCS/ECS-only dualplayfield chipset bug.
+		// If PF2P2 is invalid (>5), playfield color becomes transparent but
+		// playfield still hides playfield under it! (if plfpri is set)
+		if (i & 64) {
+			dblpf_ind2[i] = 0;
+			dblpf_ind1[i] = 0;
+		}
 
 		clxtab[i] = ((((i & 3) && (i & 12)) << 9)
 				| (((i & 3) && (i & 48)) << 10)
@@ -779,9 +905,8 @@ static __inline__ void gen_pfield_tables (void)
   }
 }
 
-static void draw_sprites_normal_sp_lo_nat(struct sprite_entry *_GCCRES_ e)
+static void draw_sprites_normal_sp_lo_nat(struct sprite_entry *e)
 {
-   int *shift_lookup = dblpf_ms;
    uae_u16 *buf = spixels + e->first_pixel;
    int pos, window_pos;
 
@@ -791,12 +916,10 @@ static void draw_sprites_normal_sp_lo_nat(struct sprite_entry *_GCCRES_ e)
    window_pos += pixels_offset;
    unsigned max=e->max;
    for (pos = e->pos; pos < max; pos++) {
-      int maskshift, plfmask;
       unsigned int v = buf[pos];
 
-      maskshift = shift_lookup[pixdata.apixels[window_pos]];
-      plfmask = (plf_sprite_mask >> maskshift) >> maskshift;
-      v &= ~plfmask;
+      if(pixdata.apixels[window_pos])
+        v &= plf_sprite_mask_n16;
       if (v != 0) {
         unsigned int col;
         col = sprite_col_nat[v] + 16;
@@ -806,7 +929,32 @@ static void draw_sprites_normal_sp_lo_nat(struct sprite_entry *_GCCRES_ e)
    }
 }
 
-static void draw_sprites_normal_dp_lo_nat(struct sprite_entry *_GCCRES_ e)
+static void draw_sprites_normal_ham_lo_nat(struct sprite_entry *e)
+{
+   uae_u16 *buf = spixels + e->first_pixel;
+   int pos, window_pos;
+
+   buf -= e->pos;
+
+   window_pos = e->pos + ((DIW_DDF_OFFSET - DISPLAY_LEFT_SHIFT) );
+   window_pos += pixels_offset;
+   unsigned max=e->max;
+   for (pos = e->pos; pos < max; pos++) {
+      unsigned int v = buf[pos];
+
+      if(pixdata.apixels[window_pos])
+        v &= plf_sprite_mask_n16;
+      if (v != 0) {
+        unsigned int col;
+        col = sprite_col_nat[v] + 16;
+		    ham_linebuf[window_pos] = colors_for_drawing.acolors[col];
+      }
+      window_pos++;
+   }
+}
+
+
+static void draw_sprites_normal_dp_lo_nat(struct sprite_entry *e)
 {
    int *shift_lookup = (bpldualpfpri ? dblpf_ms2 : dblpf_ms1);
    uae_u16 *buf = spixels + e->first_pixel;
@@ -833,9 +981,8 @@ static void draw_sprites_normal_dp_lo_nat(struct sprite_entry *_GCCRES_ e)
    }
 }
 
-static void draw_sprites_normal_sp_lo_at(struct sprite_entry *_GCCRES_ e)
+static void draw_sprites_normal_sp_lo_at(struct sprite_entry *e)
 {
-   int *shift_lookup = dblpf_ms;
    uae_u16 *buf = spixels + e->first_pixel;
    uae_u8 *stbuf = spixstate.bytes + e->first_pixel;
    int pos, window_pos;
@@ -847,12 +994,10 @@ static void draw_sprites_normal_sp_lo_at(struct sprite_entry *_GCCRES_ e)
    window_pos += pixels_offset;
    unsigned max=e->max;
    for (pos = e->pos; pos < max; pos++) {
-      int maskshift, plfmask;
       unsigned int v = buf[pos];
 
-      maskshift = shift_lookup[pixdata.apixels[window_pos]];
-      plfmask = (plf_sprite_mask >> maskshift) >> maskshift;
-      v &= ~plfmask;
+      if(pixdata.apixels[window_pos])
+        v &= plf_sprite_mask_n16;
       if (v != 0) {
         unsigned int col;
         int offs;
@@ -868,7 +1013,39 @@ static void draw_sprites_normal_sp_lo_at(struct sprite_entry *_GCCRES_ e)
    }
 }
 
-static void draw_sprites_normal_dp_lo_at(struct sprite_entry *_GCCRES_ e)
+static void draw_sprites_normal_ham_lo_at(struct sprite_entry *e)
+{
+   uae_u16 *buf = spixels + e->first_pixel;
+   uae_u8 *stbuf = spixstate.bytes + e->first_pixel;
+   int pos, window_pos;
+
+   buf -= e->pos;
+   stbuf -= e->pos;
+
+   window_pos = e->pos + ((DIW_DDF_OFFSET - DISPLAY_LEFT_SHIFT) );
+   window_pos += pixels_offset;
+   unsigned max=e->max;
+   for (pos = e->pos; pos < max; pos++) {
+      unsigned int v = buf[pos];
+
+      if(pixdata.apixels[window_pos])
+        v &= plf_sprite_mask_n16;
+      if (v != 0) {
+        unsigned int col;
+        int offs;
+        offs = sprite_bit[v];
+        if (stbuf[pos] & offs) {
+          col = sprite_col_at[v] + 16;
+    		} else {
+          col = sprite_col_nat[v] + 16;
+        }
+		    ham_linebuf[window_pos] = colors_for_drawing.acolors[col];
+      }
+      window_pos++;
+   }
+}
+
+static void draw_sprites_normal_dp_lo_at(struct sprite_entry *e)
 {
    int *shift_lookup = (bpldualpfpri ? dblpf_ms2 : dblpf_ms1);
    uae_u16 *buf = spixels + e->first_pixel;
@@ -903,9 +1080,8 @@ static void draw_sprites_normal_dp_lo_at(struct sprite_entry *_GCCRES_ e)
    }
 }
 
-static void draw_sprites_normal_sp_hi_nat(struct sprite_entry *_GCCRES_ e)
+static void draw_sprites_normal_sp_hi_nat(struct sprite_entry *e)
 {
-   int *shift_lookup = dblpf_ms;
    uae_u16 *buf = spixels + e->first_pixel;
    int pos, window_pos;
 
@@ -916,12 +1092,10 @@ static void draw_sprites_normal_sp_hi_nat(struct sprite_entry *_GCCRES_ e)
    window_pos += pixels_offset;
    unsigned max=e->max;
    for (pos = e->pos; pos < max; pos ++) {
-      int maskshift, plfmask;
       unsigned int v = buf[pos];
 
-      maskshift = shift_lookup[pixdata.apixels[window_pos]];
-      plfmask = (plf_sprite_mask >> maskshift) >> maskshift;
-      v &= ~plfmask;
+      if(pixdata.apixels[window_pos])
+        v &= plf_sprite_mask_n16;
       if (v != 0) {
         unsigned int col;
         col = sprite_col_nat[v] + 16;
@@ -931,8 +1105,34 @@ static void draw_sprites_normal_sp_hi_nat(struct sprite_entry *_GCCRES_ e)
    }
 }
 
+static void draw_sprites_normal_ham_hi_nat(struct sprite_entry *e)
+{
+   uae_u16 *buf = spixels + e->first_pixel;
+   int pos, window_pos;
 
-static void draw_sprites_normal_dp_hi_nat(struct sprite_entry *_GCCRES_ e)
+   buf -= e->pos;
+
+   window_pos = e->pos + ((DIW_DDF_OFFSET - DISPLAY_LEFT_SHIFT) );
+   window_pos <<= 1;
+   window_pos += pixels_offset;
+   unsigned max=e->max;
+   for (pos = e->pos; pos < max; pos ++) {
+      unsigned int v = buf[pos];
+
+      if(pixdata.apixels[window_pos])
+        v &= plf_sprite_mask_n16;
+      if (v != 0) {
+        unsigned int col;
+        col = sprite_col_nat[v] + 16;
+        col = col | (col << 8);
+        ham_linebuf[window_pos >> 1] = colors_for_drawing.acolors[col];
+      }
+      window_pos += 2;
+   }
+}
+
+
+static void draw_sprites_normal_dp_hi_nat(struct sprite_entry *e)
 {
    int *shift_lookup = (bpldualpfpri ? dblpf_ms2 : dblpf_ms1);
    uae_u16 *buf = spixels + e->first_pixel;
@@ -960,9 +1160,8 @@ static void draw_sprites_normal_dp_hi_nat(struct sprite_entry *_GCCRES_ e)
    }
 }
 
-static void draw_sprites_normal_sp_hi_at(struct sprite_entry *_GCCRES_ e)
+static void draw_sprites_normal_sp_hi_at(struct sprite_entry *e)
 {
-   int *shift_lookup = dblpf_ms;
    uae_u16 *buf = spixels + e->first_pixel;
    uae_u8 *stbuf = spixstate.bytes + e->first_pixel;
    int pos, window_pos;
@@ -975,12 +1174,10 @@ static void draw_sprites_normal_sp_hi_at(struct sprite_entry *_GCCRES_ e)
    window_pos += pixels_offset;
    unsigned max=e->max;
    for (pos = e->pos; pos < max; pos++) {
-      int maskshift, plfmask;
       unsigned int v = buf[pos];
 
-      maskshift = shift_lookup[pixdata.apixels[window_pos]];
-      plfmask = (plf_sprite_mask >> maskshift) >> maskshift;
-      v &= ~plfmask;
+      if(pixdata.apixels[window_pos])
+        v &= plf_sprite_mask_n16;
       if (v != 0) {
         unsigned int col;
         int offs;
@@ -996,7 +1193,41 @@ static void draw_sprites_normal_sp_hi_at(struct sprite_entry *_GCCRES_ e)
    }
 }
 
-static void draw_sprites_normal_dp_hi_at(struct sprite_entry *_GCCRES_ e)
+static void draw_sprites_normal_ham_hi_at(struct sprite_entry *e)
+{
+   uae_u16 *buf = spixels + e->first_pixel;
+   uae_u8 *stbuf = spixstate.bytes + e->first_pixel;
+   int pos, window_pos;
+
+   buf -= e->pos;
+   stbuf -= e->pos;
+
+   window_pos = e->pos + ((DIW_DDF_OFFSET - DISPLAY_LEFT_SHIFT) );
+   window_pos <<= 1;
+   window_pos += pixels_offset;
+   unsigned max=e->max;
+   for (pos = e->pos; pos < max; pos++) {
+      unsigned int v = buf[pos];
+
+      if(pixdata.apixels[window_pos])
+        v &= plf_sprite_mask_n16;
+      if (v != 0) {
+        unsigned int col;
+        int offs;
+        offs = sprite_bit[v];
+        if (stbuf[pos] & offs) {
+          col = sprite_col_at[v] + 16;
+    		} else {
+          col = sprite_col_nat[v] + 16;
+        }
+        col = col | (col << 8);
+        ham_linebuf[window_pos >> 1] = colors_for_drawing.acolors[col];
+      }
+      window_pos += 2;
+   }
+}
+
+static void draw_sprites_normal_dp_hi_at(struct sprite_entry *e)
 {
    int *shift_lookup = (bpldualpfpri ? dblpf_ms2 : dblpf_ms1);
    uae_u16 *buf = spixels + e->first_pixel;
@@ -1033,15 +1264,54 @@ static void draw_sprites_normal_dp_hi_at(struct sprite_entry *_GCCRES_ e)
    }
 }
 
-typedef void (*draw_sprites_func)(struct sprite_entry *_GCCRES_ e);
+static void draw_sprites_normal_sp_shi_nat(struct sprite_entry *e)
+{
+   uae_u16 *buf = spixels + e->first_pixel;
+   int pos, window_pos;
+
+   buf -= e->pos;
+
+   window_pos = e->pos + ((DIW_DDF_OFFSET - DISPLAY_LEFT_SHIFT) << sprite_buffer_res);
+   window_pos <<= (2 - sprite_buffer_res);
+   window_pos += pixels_offset;
+
+  if (window_pos < sprite_first_x)
+	  sprite_first_x = window_pos;
+
+   unsigned max=e->max;
+   for (pos = e->pos; pos < max; pos ++) {
+      unsigned int v = buf[pos];
+
+      if(pixdata.apixels[window_pos])
+        v &= plf_sprite_mask_n16;
+      if (v != 0) {
+        unsigned int col;
+        col = sprite_col_nat[v] + 16;
+  		  spritepixels[window_pos] = col;
+				spritepixels[window_pos + 1] = col;
+      }
+      window_pos += (1 << (2 - sprite_buffer_res));
+   }
+
+	if (window_pos > sprite_last_x)
+	    sprite_last_x = window_pos;
+}
+
+typedef void (*draw_sprites_func)(struct sprite_entry *e);
 static draw_sprites_func draw_sprites_dp_hi[2]={
 	draw_sprites_normal_dp_hi_nat, draw_sprites_normal_dp_hi_at };
 static draw_sprites_func draw_sprites_sp_hi[2]={
 	draw_sprites_normal_sp_hi_nat, draw_sprites_normal_sp_hi_at };
+static draw_sprites_func draw_sprites_ham_hi[2]={
+	draw_sprites_normal_ham_hi_nat, draw_sprites_normal_ham_hi_at };
 static draw_sprites_func draw_sprites_dp_lo[2]={
 	draw_sprites_normal_dp_lo_nat, draw_sprites_normal_dp_lo_at };
 static draw_sprites_func draw_sprites_sp_lo[2]={
 	draw_sprites_normal_sp_lo_nat, draw_sprites_normal_sp_lo_at };
+static draw_sprites_func draw_sprites_ham_lo[2]={
+	draw_sprites_normal_ham_lo_nat, draw_sprites_normal_ham_lo_at };
+static draw_sprites_func draw_sprites_sp_shi[2]={
+	draw_sprites_normal_sp_shi_nat, draw_sprites_normal_sp_shi_nat };
 
 static draw_sprites_func *draw_sprites_punt = draw_sprites_sp_lo;
 
@@ -1051,31 +1321,79 @@ static draw_sprites_func *draw_sprites_punt = draw_sprites_sp_lo;
    that many of the if statements will go away completely after inlining.  */
 
 /* NOTE: This function is called for AGA modes *only* */
-STATIC_INLINE void draw_sprites_aga_1 (struct sprite_entry *e, int ham, int dualpf,
-				   int doubling, int skip, int has_attach)
+STATIC_INLINE void draw_sprites_aga_ham (struct sprite_entry *e, const int doubling, const int skip, const int has_attach)
 {
-   int *shift_lookup = dualpf ? (bpldualpfpri ? dblpf_ms2 : dblpf_ms1) : dblpf_ms;
-   uae_u16 *buf = spixels + e->first_pixel;
-   uae_u8 *stbuf = spixstate.bytes + e->first_pixel;
-   int pos, window_pos;
-   uae_u8 xor_val = (uae_u8)(dp_for_drawing->bplcon4 >> 8);
+  uae_u16 *buf = spixels + e->first_pixel;
+  uae_u8 *stbuf = spixstate.bytes + e->first_pixel;
+  int pos, window_pos;
 
-   buf -= e->pos;
-   stbuf -= e->pos;
+  buf -= e->pos;
+  stbuf -= e->pos;
 
-   window_pos = e->pos + ((DIW_DDF_OFFSET - DISPLAY_LEFT_SHIFT) << 1);
-   if (skip)
-      window_pos >>= 1;
-   else if (doubling)
-      window_pos <<= 1;
-   window_pos += pixels_offset;
-   for (pos = e->pos; pos < e->max; pos += 1 << skip) {
-      int maskshift, plfmask;
-      unsigned int v = buf[pos];
+  window_pos = e->pos + ((DIW_DDF_OFFSET - DISPLAY_LEFT_SHIFT) << sprite_buffer_res);
+  if (skip)
+    window_pos >>= 1;
+  else if (doubling)
+    window_pos <<= 1;
+  window_pos += pixels_offset;
 
+  for (pos = e->pos; pos < e->max; pos += 1 << skip) {
+    unsigned int v = buf[pos];
+
+    if(v) {
+      if(pixdata.apixels[window_pos])
+        v &= plf_sprite_mask_n16;
+      if (v != 0) {
+        unsigned int col;
+        int offs;
+        offs = sprite_bit[v];
+        if (has_attach && (stbuf[pos] & offs)) {
+          col = sprite_col_at[v] + sbasecol[1];
+     		} else {
+          if(offs & 0x55)
+            col = sprite_col_nat[v] + sbasecol[0];
+          else
+            col = sprite_col_nat[v] + sbasecol[1];
+        }
+  
+  			col = colors_for_drawing.acolors[col ^ bplxor];
+  			ham_linebuf[window_pos] = col;
+  			if (doubling)
+  				ham_linebuf[window_pos + 1] = col;
+  		}
+    }	 
+		window_pos += 1 << doubling;
+	}
+}
+
+STATIC_INLINE void draw_sprites_aga_dp (struct sprite_entry *e, const int doubling, const int skip, const int has_attach)
+{
+  int *shift_lookup = (bpldualpfpri ? dblpf_ms2 : dblpf_ms1);
+  uae_u16 *buf = spixels + e->first_pixel;
+  uae_u8 *stbuf = spixstate.bytes + e->first_pixel;
+  int pos, window_pos;
+
+  buf -= e->pos;
+  stbuf -= e->pos;
+
+  window_pos = e->pos + ((DIW_DDF_OFFSET - DISPLAY_LEFT_SHIFT) << sprite_buffer_res);
+  if (skip)
+    window_pos >>= 1;
+  else if (doubling)
+    window_pos <<= 1;
+  window_pos += pixels_offset;
+
+  if (window_pos < sprite_first_x)
+	  sprite_first_x = window_pos;
+
+  for (pos = e->pos; pos < e->max; pos += 1 << skip) {
+    int maskshift, plfmask;
+    unsigned int v = buf[pos];
+
+    if(v) {
       /* The value in the shift lookup table is _half_ the shift count we
-	   need.  This is because we can't shift 32 bits at once (undefined
-	   behaviour in C).  */
+  	  need.  This is because we can't shift 32 bits at once (undefined
+  	  behaviour in C).  */
       maskshift = shift_lookup[pixdata.apixels[window_pos]];
       plfmask = (plf_sprite_mask >> maskshift) >> maskshift;
       v &= ~plfmask;
@@ -1085,60 +1403,99 @@ STATIC_INLINE void draw_sprites_aga_1 (struct sprite_entry *e, int ham, int dual
         offs = sprite_bit[v];
         if (has_attach && (stbuf[pos] & offs)) {
           col = sprite_col_at[v] + sbasecol[1];
-    		} else {
+     		} else {
           if(offs & 0x55)
             col = sprite_col_nat[v] + sbasecol[0];
           else
             col = sprite_col_nat[v] + sbasecol[1];
         }
+  
+  		  spritepixels[window_pos] = col;
+  			if (doubling)
+  				spritepixels[window_pos + 1] = col;
+  		}
+    }
+    	 
+		window_pos += 1 << doubling;
+	}
 
-      if (dualpf) {
-			  spriteagadpfpixels[window_pos] = col;
-				if (doubling)
-					spriteagadpfpixels[window_pos + 1] = col;
-			} else if (ham) {
-				col = color_reg_get (&colors_for_drawing, col);
-					col ^= xor_val;
-				ham_linebuf[window_pos] = col;
-				if (doubling)
-					ham_linebuf[window_pos + 1] = col;
-			} else {
-				col ^= xor_val;
-				if (doubling)
-					pixdata.apixels_w[window_pos >> 1] = col | (col << 8);
-				else
-					pixdata.apixels[window_pos] = col;
-			}
-		}
-		
+	if (window_pos > sprite_last_x)
+	    sprite_last_x = window_pos;
+}
+
+STATIC_INLINE void draw_sprites_aga_sp (struct sprite_entry *e, const int doubling, const int skip, const int has_attach)
+{
+  uae_u16 *buf = spixels + e->first_pixel;
+  uae_u8 *stbuf = spixstate.bytes + e->first_pixel;
+  int pos, window_pos;
+
+  buf -= e->pos;
+  stbuf -= e->pos;
+
+  window_pos = e->pos + ((DIW_DDF_OFFSET - DISPLAY_LEFT_SHIFT) << sprite_buffer_res);
+  if (skip)
+    window_pos >>= 1;
+  else if (doubling)
+    window_pos <<= doubling;
+  window_pos += pixels_offset;
+
+  for (pos = e->pos; pos < e->max; pos += 1 << skip) {
+    unsigned int v = buf[pos];
+
+    if(v) {
+      if(pixdata.apixels[window_pos])
+        v &= plf_sprite_mask_n16;
+      if (v != 0) {
+        unsigned int col;
+        int offs;
+        offs = sprite_bit[v];
+        if (has_attach && (stbuf[pos] & offs)) {
+          col = sprite_col_at[v] + sbasecol[1];
+     		} else {
+          if(offs & 0x55)
+            col = sprite_col_nat[v] + sbasecol[0];
+          else
+            col = sprite_col_nat[v] + sbasecol[1];
+        }
+  
+  			col ^= bplxor;
+  			if (doubling)
+  				pixdata.apixels_w[window_pos >> 1] = col | (col << 8);
+  			else
+  				pixdata.apixels[window_pos] = col;
+  		}
+    }	 
 		window_pos += 1 << doubling;
 	}
 }
 
-// ENTRY, ham, dualpf, doubling, skip, has_attach
-STATIC_INLINE void draw_sprites_aga_sp_lo_nat(struct sprite_entry *e)   { draw_sprites_aga_1 (e, 0, 0, 0, 1, 0); }
-STATIC_INLINE void draw_sprites_aga_dp_lo_nat(struct sprite_entry *e)   { draw_sprites_aga_1 (e, 0, 1, 0, 1, 0); }
-STATIC_INLINE void draw_sprites_aga_ham_lo_nat(struct sprite_entry *e)  { draw_sprites_aga_1 (e, 1, 0, 0, 1, 0); }
+// ENTRY, doubling, skip, has_attach
+static void draw_sprites_aga_sp_lo_nat(struct sprite_entry *e)   { draw_sprites_aga_sp (e, 0, 1, 0); }
+static void draw_sprites_aga_dp_lo_nat(struct sprite_entry *e)   { draw_sprites_aga_dp (e, 0, 1, 0); }
+static void draw_sprites_aga_ham_lo_nat(struct sprite_entry *e)  { draw_sprites_aga_ham (e, 0, 1, 0); }
 
-STATIC_INLINE void draw_sprites_aga_sp_lo_at(struct sprite_entry *e)    { draw_sprites_aga_1 (e, 0, 0, 0, 1, 1); }
-STATIC_INLINE void draw_sprites_aga_dp_lo_at(struct sprite_entry *e)    { draw_sprites_aga_1 (e, 0, 1, 0, 1, 1); }
-STATIC_INLINE void draw_sprites_aga_ham_lo_at(struct sprite_entry *e)   { draw_sprites_aga_1 (e, 1, 0, 0, 1, 1); }
+static void draw_sprites_aga_sp_lo_at(struct sprite_entry *e)    { draw_sprites_aga_sp (e, 0, 1, 1); }
+static void draw_sprites_aga_dp_lo_at(struct sprite_entry *e)    { draw_sprites_aga_dp (e, 0, 1, 1); }
+static void draw_sprites_aga_ham_lo_at(struct sprite_entry *e)   { draw_sprites_aga_ham (e, 0, 1, 1); }
 
-STATIC_INLINE void draw_sprites_aga_sp_hi_nat(struct sprite_entry *e)   { draw_sprites_aga_1 (e, 0, 0, 0, 0, 0); }
-STATIC_INLINE void draw_sprites_aga_dp_hi_nat(struct sprite_entry *e)   { draw_sprites_aga_1 (e, 0, 1, 0, 0, 0); }
-STATIC_INLINE void draw_sprites_aga_ham_hi_nat(struct sprite_entry *e)  { draw_sprites_aga_1 (e, 1, 0, 0, 0, 0); }
+static void draw_sprites_aga_sp_hi_nat(struct sprite_entry *e)   { draw_sprites_aga_sp (e, 0, 0, 0); }
+static void draw_sprites_aga_dp_hi_nat(struct sprite_entry *e)   { draw_sprites_aga_dp (e, 0, 0, 0); }
+static void draw_sprites_aga_ham_hi_nat(struct sprite_entry *e)  { draw_sprites_aga_ham (e, 0, 0, 0); }
 
-STATIC_INLINE void draw_sprites_aga_sp_hi_at(struct sprite_entry *e)    { draw_sprites_aga_1 (e, 0, 0, 0, 0, 1); }
-STATIC_INLINE void draw_sprites_aga_dp_hi_at(struct sprite_entry *e)    { draw_sprites_aga_1 (e, 0, 1, 0, 0, 1); }
-STATIC_INLINE void draw_sprites_aga_ham_hi_at(struct sprite_entry *e)   { draw_sprites_aga_1 (e, 1, 0, 0, 0, 1); }
+static void draw_sprites_aga_sp_hi_at(struct sprite_entry *e)    { draw_sprites_aga_sp (e, 0, 0, 1); }
+static void draw_sprites_aga_dp_hi_at(struct sprite_entry *e)    { draw_sprites_aga_dp (e, 0, 0, 1); }
+static void draw_sprites_aga_ham_hi_at(struct sprite_entry *e)   { draw_sprites_aga_ham (e, 0, 0, 1); }
 
-STATIC_INLINE void draw_sprites_aga_sp_shi_nat(struct sprite_entry *e)  { draw_sprites_aga_1 (e, 0, 0, 1, 0, 0); }
-STATIC_INLINE void draw_sprites_aga_dp_shi_nat(struct sprite_entry *e)  { draw_sprites_aga_1 (e, 0, 1, 1, 0, 0); }
-STATIC_INLINE void draw_sprites_aga_ham_shi_nat(struct sprite_entry *e) { draw_sprites_aga_1 (e, 1, 0, 1, 0, 0); }
+static void draw_sprites_aga_sp_shi_nat(struct sprite_entry *e)  { draw_sprites_aga_sp (e, 1, 0, 0); }
+static void draw_sprites_aga_dp_shi_nat(struct sprite_entry *e)  { draw_sprites_aga_dp (e, 1, 0, 0); }
+static void draw_sprites_aga_ham_shi_nat(struct sprite_entry *e) { draw_sprites_aga_ham (e, 1, 0, 0); }
 
-STATIC_INLINE void draw_sprites_aga_sp_shi_at(struct sprite_entry *e)   { draw_sprites_aga_1 (e, 0, 0, 1, 0, 1); }
-STATIC_INLINE void draw_sprites_aga_dp_shi_at(struct sprite_entry *e)   { draw_sprites_aga_1 (e, 0, 1, 1, 0, 1); }
-STATIC_INLINE void draw_sprites_aga_ham_shi_at(struct sprite_entry *e)  { draw_sprites_aga_1 (e, 1, 0, 1, 0, 1); }
+static void draw_sprites_aga_sp_shi_at(struct sprite_entry *e)   { draw_sprites_aga_sp (e, 1, 0, 1); }
+static void draw_sprites_aga_dp_shi_at(struct sprite_entry *e)   { draw_sprites_aga_dp (e, 1, 0, 1); }
+static void draw_sprites_aga_ham_shi_at(struct sprite_entry *e)  { draw_sprites_aga_ham (e, 1, 0, 1); }
+
+static void draw_sprites_aga_sp_shi2_nat(struct sprite_entry *e)  { draw_sprites_aga_sp (e, 2, 0, 0); }
+static void draw_sprites_aga_sp_shi2_at(struct sprite_entry *e)   { draw_sprites_aga_sp (e, 2, 0, 1); }
 
 static draw_sprites_func draw_sprites_aga_sp_lo[2]={
 	draw_sprites_aga_sp_lo_nat, draw_sprites_aga_sp_lo_at };
@@ -1161,11 +1518,14 @@ static draw_sprites_func draw_sprites_aga_ham_hi[2]={
 static draw_sprites_func draw_sprites_aga_ham_shi[2]={
 	draw_sprites_aga_ham_shi_nat, draw_sprites_aga_ham_shi_at };
 
+static draw_sprites_func draw_sprites_aga_sp_shi2[2]={
+	draw_sprites_aga_sp_shi2_nat, draw_sprites_aga_sp_shi2_at };
+
 static __inline__ void decide_draw_sprites(void) 
 {
-  if (currprefs.chipset_mask & CSMASK_AGA)
+  if (aga_mode)
   {
-    int diff = RES_HIRES - bplres;
+    int diff = sprite_buffer_res - bplres;
     if (diff > 0)
     { // doubling = 0, skip = 1
       if(bpldualpf)
@@ -1196,7 +1556,7 @@ static __inline__ void decide_draw_sprites(void)
         draw_sprites_punt = draw_sprites_aga_sp_hi;
       }
     }
-    else
+    else if(diff == -1)
     { // doubling = 1, skip = 0
       if(bpldualpf)
       { // ham = 0, dualpf = 1
@@ -1211,160 +1571,48 @@ static __inline__ void decide_draw_sprites(void)
         draw_sprites_punt = draw_sprites_aga_sp_shi;
       }
     }
+    else if(diff == -2)
+    { // doubling = 2, skip = 0
+        draw_sprites_punt = draw_sprites_aga_sp_shi2;
+    }
   }
   else
   {
-    if (bplres == 1)
-  		if (bpldualpf)
-  			draw_sprites_punt=draw_sprites_dp_hi;
-  		else
-  			draw_sprites_punt=draw_sprites_sp_hi;
-  	else
+    if (ecsshres) {
+  			draw_sprites_punt=draw_sprites_sp_shi;
+    } else if (bplres == RES_LORES) {
   		if (bpldualpf)
   			draw_sprites_punt=draw_sprites_dp_lo;
+      else if(dp_for_drawing->ham_seen)  		
+  			draw_sprites_punt=draw_sprites_ham_lo;
   		else
   			draw_sprites_punt=draw_sprites_sp_lo;
-	}
+    } else {
+  		if (bpldualpf)
+  			draw_sprites_punt=draw_sprites_dp_hi;
+      else if(dp_for_drawing->ham_seen)  		
+  			draw_sprites_punt=draw_sprites_ham_hi;
+      else
+  			draw_sprites_punt=draw_sprites_sp_hi;
+	  }
+  }
 }
 
+/* We use the compiler's inlining ability to ensure that PLANES is in effect a compile time
+constant.  That will cause some unnecessary code to be optimized away.
+Don't touch this if you don't know what you are doing.  */
 
-#define MERGE(a,b,mask,shift) {\
+#define MERGE(a,b,mask,shift) do {\
     uae_u32 tmp = mask & (a ^ (b >> shift)); \
     a ^= tmp; \
     b ^= (tmp << shift); \
-}
-
-#define MERGE_0(a,b,mask,shift) {\
-   uae_u32 tmp = mask & (b>>shift); \
-   a = tmp; \
-   b ^= (tmp << shift); \
-}
+} while (0)
 
 #define GETLONG(P) (*(uae_u32 *)P)
-#define DATA_POINTER(n) (line_data[lineno] + (n)*MAX_WORDS_PER_LINE*2)
 
-#define DO_SWLONG(A,V) {\
-	uae_u8 *b = (uae_u8 *)(A); \
-	uae_u32 v = (V); \
-	*b++ = v >> 24; \
-	*b++ = v >> 16; \
-	*b++ = v >> 8; \
-	*b = v; \
-}
+#define DATA_POINTER(n) (line_data[lineno] + (n) * MAX_WORDS_PER_LINE * 2)
 
-#ifndef UNROLL_PFIELD
-
-static __inline__ void pfield_doline_1 (uae_u32 *_GCCRES_ pixels, int wordcount, int planes)
-{
-    while (wordcount-- > 0) {
-	uae_u32 b0, b1, b2, b3, b4, b5, b6, b7;
-
-	b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, b7 = 0;
-	switch (planes) {
-	case 8: b0 = GETLONG ((uae_u32 *)real_bplpt[7]); real_bplpt[7] += 4;
-	case 7: b1 = GETLONG ((uae_u32 *)real_bplpt[6]); real_bplpt[6] += 4;
-	case 6: b2 = GETLONG ((uae_u32 *)real_bplpt[5]); real_bplpt[5] += 4;
-	case 5: b3 = GETLONG ((uae_u32 *)real_bplpt[4]); real_bplpt[4] += 4;
-	case 4: b4 = GETLONG ((uae_u32 *)real_bplpt[3]); real_bplpt[3] += 4;
-	case 3: b5 = GETLONG ((uae_u32 *)real_bplpt[2]); real_bplpt[2] += 4;
-	case 2: b6 = GETLONG ((uae_u32 *)real_bplpt[1]); real_bplpt[1] += 4;
-	case 1: b7 = GETLONG ((uae_u32 *)real_bplpt[0]); real_bplpt[0] += 4;
-	}
-
-	MERGE (b0, b1, 0x55555555, 1);
-	MERGE (b2, b3, 0x55555555, 1);
-	MERGE (b4, b5, 0x55555555, 1);
-	MERGE (b6, b7, 0x55555555, 1);
-
-	MERGE (b0, b2, 0x33333333, 2);
-	MERGE (b1, b3, 0x33333333, 2);
-	MERGE (b4, b6, 0x33333333, 2);
-	MERGE (b5, b7, 0x33333333, 2);
-
-	MERGE (b0, b4, 0x0f0f0f0f, 4);
-	MERGE (b1, b5, 0x0f0f0f0f, 4);
-	MERGE (b2, b6, 0x0f0f0f0f, 4);
-	MERGE (b3, b7, 0x0f0f0f0f, 4);
-
-	MERGE (b0, b1, 0x00ff00ff, 8);
-	MERGE (b2, b3, 0x00ff00ff, 8);
-	MERGE (b4, b5, 0x00ff00ff, 8);
-	MERGE (b6, b7, 0x00ff00ff, 8);
-
-	MERGE (b0, b2, 0x0000ffff, 16);
-	DO_SWLONG(pixels, b0);
-	DO_SWLONG(pixels + 4, b2);
-	MERGE (b1, b3, 0x0000ffff, 16);
-	DO_SWLONG(pixels + 2, b1);
-	DO_SWLONG(pixels + 6, b3);
-	MERGE (b4, b6, 0x0000ffff, 16);
-	DO_SWLONG(pixels + 1, b4);
-	DO_SWLONG(pixels + 5, b6);
-	MERGE (b5, b7, 0x0000ffff, 16);
-	DO_SWLONG(pixels + 3, b5);
-	DO_SWLONG(pixels + 7, b7);
-	pixels += 8;
-    }
-}
-
-#define pfield_doline_n1(DTA,CNT) pfield_doline_1 (DTA, CNT, 1)
-#define pfield_doline_n2(DTA,CNT) pfield_doline_1 (DTA, CNT, 2)
-#define pfield_doline_n3(DTA,CNT) pfield_doline_1 (DTA, CNT, 3)
-#define pfield_doline_n4(DTA,CNT) pfield_doline_1 (DTA, CNT, 4)
-#define pfield_doline_n5(DTA,CNT) pfield_doline_1 (DTA, CNT, 5)
-#define pfield_doline_n6(DTA,CNT) pfield_doline_1 (DTA, CNT, 6)
-#define pfield_doline_n7(DTA,CNT) pfield_doline_1 (DTA, CNT, 7)
-#define pfield_doline_n8(DTA,CNT) pfield_doline_1 (DTA, CNT, 8)
-
-static _INLINE_ void pfield_doline (int lineno)
-{
-	return;
-    uae4all_prof_start(11);
-    int wordcount = dp_for_drawing->plflinelen;
-    uae_u32 *data = pixdata.apixels_l + MAX_PIXELS_PER_LINE/4;
-
-    real_bplpt[0] = DATA_POINTER (0);
-    real_bplpt[1] = DATA_POINTER (1);
-    real_bplpt[2] = DATA_POINTER (2);
-    real_bplpt[3] = DATA_POINTER (3);
-    real_bplpt[4] = DATA_POINTER (4);
-    real_bplpt[5] = DATA_POINTER (5);
-    real_bplpt[6] = DATA_POINTER (6);
-    real_bplpt[7] = DATA_POINTER (7);
-
-    switch (bplplanecnt) {
-    default: break;
-    case 0: uae4all_memclr(data, wordcount << 5); break;
-    case 1: pfield_doline_n1 (data, wordcount); break;
-    case 2: pfield_doline_n2 (data, wordcount); break;
-    case 3: pfield_doline_n3 (data, wordcount); break;
-    case 4: pfield_doline_n4 (data, wordcount); break;
-    case 5: pfield_doline_n5 (data, wordcount); break;
-    case 6: pfield_doline_n6 (data, wordcount); break;
-    case 7: pfield_doline_n7 (data, wordcount); break;
-    case 8: pfield_doline_n8 (data, wordcount); break;
-    }
-    uae4all_prof_end(11);
-}
-
-#else
-
-#if defined(__SYMBIAN32__) && !defined(__WINS__) && defined(USE_ASSEMBLER_CODE)
-   /* Assembler functions (arm_support.s) */
-   #ifdef __cplusplus
-      extern "C" {
-   #endif
-         void PFIELD_DOLINE_N4 (uae_u32 *_GCCRES_ pixels, int wordcount, uae_u8 *line_data, uae_u32 max_words);
-         void PFIELD_DOLINE_N5 (uae_u32 *_GCCRES_ pixels, int wordcount, uae_u8 *line_data, uae_u32 max_words);
-         void PFIELD_DOLINE_N6 (uae_u32 *_GCCRES_ pixels, int wordcount, uae_u8 *line_data, uae_u32 max_words);
-         void PFIELD_DOLINE_N7 (uae_u32 *_GCCRES_ pixels, int wordcount, uae_u8 *line_data, uae_u32 max_words);
-         void PFIELD_DOLINE_N8 (uae_u32 *_GCCRES_ pixels, int wordcount, uae_u8 *line_data, uae_u32 max_words);
-   #ifdef __cplusplus
-      }
-   #endif
-#endif
-
-#ifdef USE_ARMNEON
+#if defined(CPU_AARCH64) || defined(USE_ARMNEON)
 
 #ifdef __cplusplus
   extern "C" {
@@ -1373,400 +1621,47 @@ static _INLINE_ void pfield_doline (int lineno)
     void NEON_doline_n2(uae_u32 *pixels, int wordcount, int lineno);
     void NEON_doline_n3(uae_u32 *pixels, int wordcount, int lineno);
     void NEON_doline_n4(uae_u32 *pixels, int wordcount, int lineno);
+    void NEON_doline_n5(uae_u32 *pixels, int wordcount, int lineno);
     void NEON_doline_n6(uae_u32 *pixels, int wordcount, int lineno);
+    void NEON_doline_n7(uae_u32 *pixels, int wordcount, int lineno);
     void NEON_doline_n8(uae_u32 *pixels, int wordcount, int lineno);
 #ifdef __cplusplus
   }
 #endif
 
-#endif
-
-static void pfield_doline_n1 (uae_u32 *_GCCRES_ pixels, int wordcount, int lineno)
+static void pfield_doline_n0 (uae_u32 *pixels, int wordcount, int lineno)
 {
-  uae_u8 *real_bplpt0;
-
-   real_bplpt0 = DATA_POINTER (0);
-
-   while (wordcount-- > 0) {
-      uae_u32 b0,b1,b2,b3,b4,b5,b6,b7;
-      b7 = GETLONG ((uae_u32 *)real_bplpt0); real_bplpt0 += 4;
-
-      MERGE_0(b6, b7, 0x55555555, 1);
-
-      MERGE_0(b4, b6, 0x33333333, 2);
-      MERGE_0(b5, b7, 0x33333333, 2);
-
-      MERGE_0(b0, b4, 0x0f0f0f0f, 4);
-      MERGE_0(b1, b5, 0x0f0f0f0f, 4);
-      MERGE_0(b2, b6, 0x0f0f0f0f, 4);
-      MERGE_0(b3, b7, 0x0f0f0f0f, 4);
-
-      MERGE (b0, b1, 0x00ff00ff, 8);
-      MERGE (b2, b3, 0x00ff00ff, 8);
-      MERGE (b4, b5, 0x00ff00ff, 8);
-      MERGE (b6, b7, 0x00ff00ff, 8);
-
-      MERGE (b0, b2, 0x0000ffff, 16);
-      DO_SWLONG(pixels, b0);
-      DO_SWLONG(pixels + 4, b2);
-      MERGE (b1, b3, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 2, b1);
-      DO_SWLONG(pixels + 6, b3);
-      MERGE (b4, b6, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 1, b4);
-      DO_SWLONG(pixels + 5, b6);
-      MERGE (b5, b7, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 3, b5);
-      DO_SWLONG(pixels + 7, b7);
-      pixels += 8;
-   }
+	memset(pixels, 0, wordcount << 5);
 }
 
-static void pfield_doline_n2 (uae_u32 *_GCCRES_ pixels, int wordcount, int lineno)
-{
-  uae_u8 *real_bplpt[2];
+typedef void (*pfield_doline_func)(uae_u32 *, int, int);
 
-   real_bplpt[0] = DATA_POINTER (0);
-   real_bplpt[1] = DATA_POINTER (1);
+static pfield_doline_func pfield_doline_n[9]={
+	pfield_doline_n0, ARM_doline_n1, NEON_doline_n2, NEON_doline_n3,
+	NEON_doline_n4, NEON_doline_n5, NEON_doline_n6, NEON_doline_n7,
+	NEON_doline_n8
+};
 
-   while (wordcount-- > 0) {
-      uae_u32 b0,b1,b2,b3,b4,b5,b6,b7;
-      b6 = GETLONG ((uae_u32 *)real_bplpt[1]); real_bplpt[1] += 4;
-      b7 = GETLONG ((uae_u32 *)real_bplpt[0]); real_bplpt[0] += 4;
-
-      MERGE (b6, b7, 0x55555555, 1);
-
-      MERGE_0(b4, b6, 0x33333333, 2);
-      MERGE_0(b5, b7, 0x33333333, 2);
-
-      MERGE_0(b0, b4, 0x0f0f0f0f, 4);
-      MERGE_0(b1, b5, 0x0f0f0f0f, 4);
-      MERGE_0(b2, b6, 0x0f0f0f0f, 4);
-      MERGE_0(b3, b7, 0x0f0f0f0f, 4);
-
-      MERGE (b0, b1, 0x00ff00ff, 8);
-      MERGE (b2, b3, 0x00ff00ff, 8);
-      MERGE (b4, b5, 0x00ff00ff, 8);
-      MERGE (b6, b7, 0x00ff00ff, 8);
-
-      MERGE (b0, b2, 0x0000ffff, 16);
-      DO_SWLONG(pixels, b0);
-      DO_SWLONG(pixels + 4, b2);
-      MERGE (b1, b3, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 2, b1);
-      DO_SWLONG(pixels + 6, b3);
-      MERGE (b4, b6, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 1, b4);
-      DO_SWLONG(pixels + 5, b6);
-      MERGE (b5, b7, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 3, b5);
-      DO_SWLONG(pixels + 7, b7);
-      pixels += 8;
-   }
-}
-
-static void pfield_doline_n3 (uae_u32 *_GCCRES_ pixels, int wordcount, int lineno)
-{
-  uae_u8 *real_bplpt[3];
-
-   real_bplpt[0] = DATA_POINTER (0);
-   real_bplpt[1] = DATA_POINTER (1);
-   real_bplpt[2] = DATA_POINTER (2);
-   
-   while (wordcount-- > 0) {
-      uae_u32 b0,b1,b2,b3,b4,b5,b6,b7;
-      b5 = GETLONG ((uae_u32 *)real_bplpt[2]); real_bplpt[2] += 4;
-      b6 = GETLONG ((uae_u32 *)real_bplpt[1]); real_bplpt[1] += 4;
-      b7 = GETLONG ((uae_u32 *)real_bplpt[0]); real_bplpt[0] += 4;
-
-      MERGE_0(b4, b5, 0x55555555, 1);
-      MERGE (b6, b7, 0x55555555, 1);
-
-      MERGE (b4, b6, 0x33333333, 2);
-      MERGE (b5, b7, 0x33333333, 2);
-
-      MERGE_0(b0, b4, 0x0f0f0f0f, 4);
-      MERGE_0(b1, b5, 0x0f0f0f0f, 4);
-      MERGE_0(b2, b6, 0x0f0f0f0f, 4);
-      MERGE_0(b3, b7, 0x0f0f0f0f, 4);
-
-      MERGE (b0, b1, 0x00ff00ff, 8);
-      MERGE (b2, b3, 0x00ff00ff, 8);
-      MERGE (b4, b5, 0x00ff00ff, 8);
-      MERGE (b6, b7, 0x00ff00ff, 8);
-
-      MERGE (b0, b2, 0x0000ffff, 16);
-      DO_SWLONG(pixels, b0);
-      DO_SWLONG(pixels + 4, b2);
-      MERGE (b1, b3, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 2, b1);
-      DO_SWLONG(pixels + 6, b3);
-      MERGE (b4, b6, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 1, b4);
-      DO_SWLONG(pixels + 5, b6);
-      MERGE (b5, b7, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 3, b5);
-      DO_SWLONG(pixels + 7, b7);
-      pixels += 8;
-   }
-}
-
-static void pfield_doline_n4 (uae_u32 *_GCCRES_ pixels, int wordcount, int lineno)
-{
-#if defined(__SYMBIAN32__) && !defined(__WINS__) && defined(USE_ASSEMBLER_CODE)
-   PFIELD_DOLINE_N4 (pixels, wordcount, (uae_u8 *)&line_data[lineno], MAX_WORDS_PER_LINE * 2);
 #else
 
-  uae_u8 *real_bplpt[4];
+static uae_u8 *real_bplpt[8];
 
-  real_bplpt[0] = DATA_POINTER (0);
-  real_bplpt[1] = DATA_POINTER (1);
-  real_bplpt[2] = DATA_POINTER (2);
-  real_bplpt[3] = DATA_POINTER (3);
-
-   while (wordcount-- > 0) {
-      uae_u32 b0,b1,b2,b3,b4,b5,b6,b7;
-      b4 = GETLONG ((uae_u32 *)real_bplpt[3]); real_bplpt[3] += 4;
-      b5 = GETLONG ((uae_u32 *)real_bplpt[2]); real_bplpt[2] += 4;
-      b6 = GETLONG ((uae_u32 *)real_bplpt[1]); real_bplpt[1] += 4;
-      b7 = GETLONG ((uae_u32 *)real_bplpt[0]); real_bplpt[0] += 4;
-
-      MERGE (b4, b5, 0x55555555, 1);
-      MERGE (b6, b7, 0x55555555, 1);
-
-      MERGE (b4, b6, 0x33333333, 2);
-      MERGE (b5, b7, 0x33333333, 2);
-
-      MERGE_0(b0, b4, 0x0f0f0f0f, 4);
-      MERGE_0(b1, b5, 0x0f0f0f0f, 4);
-      MERGE_0(b2, b6, 0x0f0f0f0f, 4);
-      MERGE_0(b3, b7, 0x0f0f0f0f, 4);
-
-      MERGE (b0, b1, 0x00ff00ff, 8);
-      MERGE (b2, b3, 0x00ff00ff, 8);
-      MERGE (b4, b5, 0x00ff00ff, 8);
-      MERGE (b6, b7, 0x00ff00ff, 8);
-
-      MERGE (b0, b2, 0x0000ffff, 16);
-      DO_SWLONG(pixels, b0);
-      DO_SWLONG(pixels + 4, b2);
-      MERGE (b1, b3, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 2, b1);
-      DO_SWLONG(pixels + 6, b3);
-      MERGE (b4, b6, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 1, b4);
-      DO_SWLONG(pixels + 5, b6);
-      MERGE (b5, b7, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 3, b5);
-      DO_SWLONG(pixels + 7, b7);
-      pixels += 8;
-   }
-#endif
-}
-
-static void pfield_doline_n5 (uae_u32 *_GCCRES_ pixels, int wordcount, int lineno)
+STATIC_INLINE void pfield_doline_1 (uae_u32 *pixels, int wordcount, int planes)
 {
-#if defined(__SYMBIAN32__) && !defined(__WINS__) && defined(USE_ASSEMBLER_CODE)
-   PFIELD_DOLINE_N5 (pixels, wordcount, (uae_u8 *)&line_data[lineno], MAX_WORDS_PER_LINE * 2);
-#else
-  uae_u8 *real_bplpt[5];
-
-   real_bplpt[0] = DATA_POINTER (0);
-   real_bplpt[1] = DATA_POINTER (1);
-   real_bplpt[2] = DATA_POINTER (2);
-   real_bplpt[3] = DATA_POINTER (3);
-   real_bplpt[4] = DATA_POINTER (4);
-
    while (wordcount-- > 0) {
       uae_u32 b0,b1,b2,b3,b4,b5,b6,b7;
-      b3 = GETLONG ((uae_u32 *)real_bplpt[4]); real_bplpt[4] += 4;
-      b4 = GETLONG ((uae_u32 *)real_bplpt[3]); real_bplpt[3] += 4;
-      b5 = GETLONG ((uae_u32 *)real_bplpt[2]); real_bplpt[2] += 4;
-      b6 = GETLONG ((uae_u32 *)real_bplpt[1]); real_bplpt[1] += 4;
-      b7 = GETLONG ((uae_u32 *)real_bplpt[0]); real_bplpt[0] += 4;
 
-      MERGE_0(b2, b3, 0x55555555, 1);
-      MERGE (b4, b5, 0x55555555, 1);
-      MERGE (b6, b7, 0x55555555, 1);
-
-      MERGE_0(b0, b2, 0x33333333, 2);
-      MERGE_0(b1, b3, 0x33333333, 2);
-      MERGE (b4, b6, 0x33333333, 2);
-      MERGE (b5, b7, 0x33333333, 2);
-
-      MERGE (b0, b4, 0x0f0f0f0f, 4);
-      MERGE (b1, b5, 0x0f0f0f0f, 4);
-      MERGE (b2, b6, 0x0f0f0f0f, 4);
-      MERGE (b3, b7, 0x0f0f0f0f, 4);
-
-      MERGE (b0, b1, 0x00ff00ff, 8);
-      MERGE (b2, b3, 0x00ff00ff, 8);
-      MERGE (b4, b5, 0x00ff00ff, 8);
-      MERGE (b6, b7, 0x00ff00ff, 8);
-
-      MERGE (b0, b2, 0x0000ffff, 16);
-      DO_SWLONG(pixels, b0);
-      DO_SWLONG(pixels + 4, b2);
-      MERGE (b1, b3, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 2, b1);
-      DO_SWLONG(pixels + 6, b3);
-      MERGE (b4, b6, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 1, b4);
-      DO_SWLONG(pixels + 5, b6);
-      MERGE (b5, b7, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 3, b5);
-      DO_SWLONG(pixels + 7, b7);
-      pixels += 8;
-   }
-#endif
-}
-
-static void pfield_doline_n6 (uae_u32 *_GCCRES_ pixels, int wordcount, int lineno)
-{
-#if defined(__SYMBIAN32__) && !defined(__WINS__) && defined(USE_ASSEMBLER_CODE)
-   PFIELD_DOLINE_N6 (pixels, wordcount, (uae_u8 *)&line_data[lineno], MAX_WORDS_PER_LINE * 2);
-#else
-  uae_u8 *real_bplpt[6];
-
-   real_bplpt[0] = DATA_POINTER (0);
-   real_bplpt[1] = DATA_POINTER (1);
-   real_bplpt[2] = DATA_POINTER (2);
-   real_bplpt[3] = DATA_POINTER (3);
-   real_bplpt[4] = DATA_POINTER (4);
-   real_bplpt[5] = DATA_POINTER (5);
-   
-   while (wordcount-- > 0) {
-      uae_u32 b0,b1,b2,b3,b4,b5,b6,b7;
-      b2 = GETLONG ((uae_u32 *)real_bplpt[5]); real_bplpt[5] += 4;
-      b3 = GETLONG ((uae_u32 *)real_bplpt[4]); real_bplpt[4] += 4;
-      b4 = GETLONG ((uae_u32 *)real_bplpt[3]); real_bplpt[3] += 4;
-      b5 = GETLONG ((uae_u32 *)real_bplpt[2]); real_bplpt[2] += 4;
-      b6 = GETLONG ((uae_u32 *)real_bplpt[1]); real_bplpt[1] += 4;
-      b7 = GETLONG ((uae_u32 *)real_bplpt[0]); real_bplpt[0] += 4;
-
-      MERGE (b2, b3, 0x55555555, 1);
-      MERGE (b4, b5, 0x55555555, 1);
-      MERGE (b6, b7, 0x55555555, 1);
-
-      MERGE_0(b0, b2, 0x33333333, 2);
-      MERGE_0(b1, b3, 0x33333333, 2);
-      MERGE (b4, b6, 0x33333333, 2);
-      MERGE (b5, b7, 0x33333333, 2);
-
-      MERGE (b0, b4, 0x0f0f0f0f, 4);
-      MERGE (b1, b5, 0x0f0f0f0f, 4);
-      MERGE (b2, b6, 0x0f0f0f0f, 4);
-      MERGE (b3, b7, 0x0f0f0f0f, 4);
-
-      MERGE (b0, b1, 0x00ff00ff, 8);
-      MERGE (b2, b3, 0x00ff00ff, 8);
-      MERGE (b4, b5, 0x00ff00ff, 8);
-      MERGE (b6, b7, 0x00ff00ff, 8);
-
-      MERGE (b0, b2, 0x0000ffff, 16);
-      DO_SWLONG(pixels, b0);
-      DO_SWLONG(pixels + 4, b2);
-      MERGE (b1, b3, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 2, b1);
-      DO_SWLONG(pixels + 6, b3);
-      MERGE (b4, b6, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 1, b4);
-      DO_SWLONG(pixels + 5, b6);
-      MERGE (b5, b7, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 3, b5);
-      DO_SWLONG(pixels + 7, b7);
-      pixels += 8;
-   }
-#endif
-}
-
-static void pfield_doline_n7 (uae_u32 *_GCCRES_ pixels, int wordcount, int lineno)
-{
-#if defined(__SYMBIAN32__) && !defined(__WINS__) && defined(USE_ASSEMBLER_CODE)
-   PFIELD_DOLINE_N7 (pixels, wordcount, (uae_u8 *)&line_data[lineno], MAX_WORDS_PER_LINE * 2);
-#else
-  uae_u8 *real_bplpt[7];
-   real_bplpt[0] = DATA_POINTER (0);
-   real_bplpt[1] = DATA_POINTER (1);
-   real_bplpt[2] = DATA_POINTER (2);
-   real_bplpt[3] = DATA_POINTER (3);
-   real_bplpt[4] = DATA_POINTER (4);
-   real_bplpt[5] = DATA_POINTER (5);
-   real_bplpt[6] = DATA_POINTER (6);
-
-   while (wordcount-- > 0) {
-      uae_u32 b0,b1,b2,b3,b4,b5,b6,b7;
-      b1 = GETLONG ((uae_u32 *)real_bplpt[6]); real_bplpt[6] += 4;
-      b2 = GETLONG ((uae_u32 *)real_bplpt[5]); real_bplpt[5] += 4;
-      b3 = GETLONG ((uae_u32 *)real_bplpt[4]); real_bplpt[4] += 4;
-      b4 = GETLONG ((uae_u32 *)real_bplpt[3]); real_bplpt[3] += 4;
-      b5 = GETLONG ((uae_u32 *)real_bplpt[2]); real_bplpt[2] += 4;
-      b6 = GETLONG ((uae_u32 *)real_bplpt[1]); real_bplpt[1] += 4;
-      b7 = GETLONG ((uae_u32 *)real_bplpt[0]); real_bplpt[0] += 4;
-
-      MERGE_0(b0, b1, 0x55555555, 1);
-      MERGE (b2, b3, 0x55555555, 1);
-      MERGE (b4, b5, 0x55555555, 1);
-      MERGE (b6, b7, 0x55555555, 1);
-
-      MERGE (b0, b2, 0x33333333, 2);
-      MERGE (b1, b3, 0x33333333, 2);
-      MERGE (b4, b6, 0x33333333, 2);
-      MERGE (b5, b7, 0x33333333, 2);
-
-      MERGE (b0, b4, 0x0f0f0f0f, 4);
-      MERGE (b1, b5, 0x0f0f0f0f, 4);
-      MERGE (b2, b6, 0x0f0f0f0f, 4);
-      MERGE (b3, b7, 0x0f0f0f0f, 4);
-
-      MERGE (b0, b1, 0x00ff00ff, 8);
-      MERGE (b2, b3, 0x00ff00ff, 8);
-      MERGE (b4, b5, 0x00ff00ff, 8);
-      MERGE (b6, b7, 0x00ff00ff, 8);
-
-      MERGE (b0, b2, 0x0000ffff, 16);
-      DO_SWLONG(pixels, b0);
-      DO_SWLONG(pixels + 4, b2);
-      MERGE (b1, b3, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 2, b1);
-      DO_SWLONG(pixels + 6, b3);
-      MERGE (b4, b6, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 1, b4);
-      DO_SWLONG(pixels + 5, b6);
-      MERGE (b5, b7, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 3, b5);
-      DO_SWLONG(pixels + 7, b7);
-      pixels += 8;
-   }
-#endif
-}
-
-static void pfield_doline_n8 (uae_u32 *_GCCRES_ pixels, int wordcount, int lineno)
-{
-#if defined(__SYMBIAN32__) && !defined(__WINS__) && defined(USE_ASSEMBLER_CODE)
-   PFIELD_DOLINE_N8 (pixels, wordcount, (uae_u8 *)&line_data[lineno], MAX_WORDS_PER_LINE * 2);
-#else
-  uae_u8 *real_bplpt[8];
-
-  real_bplpt[0] = DATA_POINTER (0);
-  real_bplpt[1] = DATA_POINTER (1);
-  real_bplpt[2] = DATA_POINTER (2);
-  real_bplpt[3] = DATA_POINTER (3);
-  real_bplpt[4] = DATA_POINTER (4);
-  real_bplpt[5] = DATA_POINTER (5);
-  real_bplpt[6] = DATA_POINTER (6);
-  real_bplpt[7] = DATA_POINTER (7);
-
-   while (wordcount-- > 0) {
-      uae_u32 b0,b1,b2,b3,b4,b5,b6,b7;
-      b0 = GETLONG ((uae_u32 *)real_bplpt[7]); real_bplpt[7] += 4;
-      b1 = GETLONG ((uae_u32 *)real_bplpt[6]); real_bplpt[6] += 4;
-      b2 = GETLONG ((uae_u32 *)real_bplpt[5]); real_bplpt[5] += 4;
-      b3 = GETLONG ((uae_u32 *)real_bplpt[4]); real_bplpt[4] += 4;
-      b4 = GETLONG ((uae_u32 *)real_bplpt[3]); real_bplpt[3] += 4;
-      b5 = GETLONG ((uae_u32 *)real_bplpt[2]); real_bplpt[2] += 4;
-      b6 = GETLONG ((uae_u32 *)real_bplpt[1]); real_bplpt[1] += 4;
-      b7 = GETLONG ((uae_u32 *)real_bplpt[0]); real_bplpt[0] += 4;
+	    b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, b7 = 0;
+	    switch (planes) {
+	      case 8: b0 = GETLONG (real_bplpt[7]); real_bplpt[7] += 4;
+	      case 7: b1 = GETLONG (real_bplpt[6]); real_bplpt[6] += 4;
+	      case 6: b2 = GETLONG (real_bplpt[5]); real_bplpt[5] += 4;
+	      case 5: b3 = GETLONG (real_bplpt[4]); real_bplpt[4] += 4;
+	      case 4: b4 = GETLONG (real_bplpt[3]); real_bplpt[3] += 4;
+	      case 3: b5 = GETLONG (real_bplpt[2]); real_bplpt[2] += 4;
+	      case 2: b6 = GETLONG (real_bplpt[1]); real_bplpt[1] += 4;
+	      case 1: b7 = GETLONG (real_bplpt[0]); real_bplpt[0] += 4;
+    	}
 
       MERGE (b0, b1, 0x55555555, 1);
       MERGE (b2, b3, 0x55555555, 1);
@@ -1789,125 +1684,245 @@ static void pfield_doline_n8 (uae_u32 *_GCCRES_ pixels, int wordcount, int linen
       MERGE (b6, b7, 0x00ff00ff, 8);
 
       MERGE (b0, b2, 0x0000ffff, 16);
-      DO_SWLONG(pixels, b0);
-      DO_SWLONG(pixels + 4, b2);
+      do_put_mem_long (pixels, b0);
+      do_put_mem_long (pixels + 4, b2);
       MERGE (b1, b3, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 2, b1);
-      DO_SWLONG(pixels + 6, b3);
+      do_put_mem_long (pixels + 2, b1);
+      do_put_mem_long (pixels + 6, b3);
       MERGE (b4, b6, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 1, b4);
-      DO_SWLONG(pixels + 5, b6);
+      do_put_mem_long (pixels + 1, b4);
+      do_put_mem_long (pixels + 5, b6);
       MERGE (b5, b7, 0x0000ffff, 16);
-      DO_SWLONG(pixels + 3, b5);
-      DO_SWLONG(pixels + 7, b7);
+      do_put_mem_long (pixels + 3, b5);
+      do_put_mem_long (pixels + 7, b7);
       pixels += 8;
    }
-#endif
 }
 
-static void pfield_doline_n0 (uae_u32 *_GCCRES_ pixels, int wordcount, int lineno)
+/* See above for comments on inlining.  These functions should _not_
+   be inlined themselves.  */
+static void NOINLINE pfield_doline_n1 (uae_u32 *data, int count) { pfield_doline_1 (data, count, 1); }
+static void NOINLINE pfield_doline_n2 (uae_u32 *data, int count) { pfield_doline_1 (data, count, 2); }
+static void NOINLINE pfield_doline_n3 (uae_u32 *data, int count) { pfield_doline_1 (data, count, 3); }
+static void NOINLINE pfield_doline_n4 (uae_u32 *data, int count) { pfield_doline_1 (data, count, 4); }
+static void NOINLINE pfield_doline_n5 (uae_u32 *data, int count) { pfield_doline_1 (data, count, 5); }
+static void NOINLINE pfield_doline_n6 (uae_u32 *data, int count) { pfield_doline_1 (data, count, 6); }
+static void NOINLINE pfield_doline_n7 (uae_u32 *data, int count) { pfield_doline_1 (data, count, 7); }
+static void NOINLINE pfield_doline_n8 (uae_u32 *data, int count) { pfield_doline_1 (data, count, 8); }
+
+#endif /* USE_ARMNEON */
+
+static void pfield_doline (int lineno)
 {
-	uae4all_memclr(pixels, wordcount << 5);
-}
+  int wordcount = dp_for_drawing->plflinelen;
+  uae_u32 *data = pixdata.apixels_l + MAX_PIXELS_PER_LINE / sizeof(uae_u32);
 
-static void pfield_doline_dummy (uae_u32 *_GCCRES_ pixels, int wordcount, int lineno)
-{
-}
+#if defined(CPU_AARCH64) || defined(USE_ARMNEON)
 
-typedef void (*pfield_doline_func)(uae_u32 *_GCCRES_, int, int);
-#ifdef USE_ARMNEON
-
-static pfield_doline_func pfield_doline_n[16]={
-	pfield_doline_n0, ARM_doline_n1, NEON_doline_n2, NEON_doline_n3,
-	NEON_doline_n4, pfield_doline_n5, NEON_doline_n6, pfield_doline_n7,
-	NEON_doline_n8, pfield_doline_dummy,pfield_doline_dummy,pfield_doline_dummy,
-	pfield_doline_dummy,pfield_doline_dummy,pfield_doline_dummy,pfield_doline_dummy
-};
+  pfield_doline_n[bplplanecnt](data, wordcount, lineno);
 
 #else
+  real_bplpt[0] = DATA_POINTER (0);
+  real_bplpt[1] = DATA_POINTER (1);
+  real_bplpt[2] = DATA_POINTER (2);
+  real_bplpt[3] = DATA_POINTER (3);
+  real_bplpt[4] = DATA_POINTER (4);
+  real_bplpt[5] = DATA_POINTER (5);
+  real_bplpt[6] = DATA_POINTER (6);
+  real_bplpt[7] = DATA_POINTER (7);
 
-static pfield_doline_func pfield_doline_n[16]={
-	pfield_doline_n0, pfield_doline_n1,pfield_doline_n2,pfield_doline_n3,
-	pfield_doline_n4, pfield_doline_n5,pfield_doline_n6,pfield_doline_n7,
-	pfield_doline_n8, pfield_doline_dummy,pfield_doline_dummy,pfield_doline_dummy,
-	pfield_doline_dummy,pfield_doline_dummy,pfield_doline_dummy,pfield_doline_dummy
-};
-#endif
-
-static __inline__ void pfield_doline (int lineno)
-{
-  pfield_doline_n[bplplanecnt](pixdata.apixels_l + MAX_PIXELS_PER_LINE/4,dp_for_drawing->plflinelen,lineno);
+  switch (bplplanecnt) {
+    default: break;
+    case 0: memset (data, 0, wordcount * 32); break;
+    case 1: pfield_doline_n1 (data, wordcount); break;
+    case 2: pfield_doline_n2 (data, wordcount); break;
+    case 3: pfield_doline_n3 (data, wordcount); break;
+    case 4: pfield_doline_n4 (data, wordcount); break;
+    case 5: pfield_doline_n5 (data, wordcount); break;
+    case 6: pfield_doline_n6 (data, wordcount); break;
+    case 7: pfield_doline_n7 (data, wordcount); break;
+    case 8: pfield_doline_n8 (data, wordcount); break;
+  }
+#endif /* USE_ARMNEON */
 }
-
-#endif
 
 void init_row_map (void)
 {
-  int i;
-#ifdef __PSP2__
-  SDL_Surface *target = vita_filters_get_emu_surface();
-#else
-  SDL_Surface *target = prSDLScreen;
-#endif
-  int surface_height = target->h;
+	static uae_u8 *oldbufmem;
+	static int oldheight, oldpitch;
+  int i, j;
 
-	gfx_mem = (char *)target->pixels;
-	gfx_rowbytes = target->pitch;
-  for (i = 0; i < gfxHeight + 1; i++) {
-		int safe_i = (i < surface_height) ? i : (surface_height - 1);
-		if (safe_i < 0) safe_i = 0;
-		row_map[i] = gfx_mem + gfx_rowbytes * safe_i;
+	if (!row_map) {
+		row_map = xmalloc(uae_u8*, max_uae_height + 1);
+	}
+
+	if (oldbufmem && oldbufmem == gfxvidinfo.drawbuffer.bufmem &&
+		oldheight == gfxvidinfo.drawbuffer.outheight &&
+		oldpitch == gfxvidinfo.drawbuffer.rowbytes)
+		return;
+	j = oldheight == 0 ? max_uae_height : oldheight;
+  for (i = gfxvidinfo.drawbuffer.outheight; i < max_uae_height + 1 && i < j + 1; i++) {
+    row_map[i] = row_tmp;
   }
+  for (i = 0, j = 0; i < gfxvidinfo.drawbuffer.outheight; i++, j += gfxvidinfo.drawbuffer.rowbytes) {
+		row_map[i] = gfxvidinfo.drawbuffer.bufmem + j;
+  }
+	oldbufmem = gfxvidinfo.drawbuffer.bufmem;
+	oldheight = gfxvidinfo.drawbuffer.outheight;
+	oldpitch = gfxvidinfo.drawbuffer.rowbytes;
 }
 
-static _INLINE_ void init_aspect_maps (void)
+static void init_aspect_maps (void)
 {
-    int i, maxl;
+  int i, maxl, h;
 
-    int visible_height = mainMenu_displayedLines;
-    if (visible_height <= 0) visible_height = GFXVIDINFO_HEIGHT;
-    if (visible_height > GFXVIDINFO_HEIGHT) visible_height = GFXVIDINFO_HEIGHT;
+	linedbl = currprefs.gfx_vresolution;
+  maxl = (MAXVPOS + 1) << linedbl;
+	min_ypos_for_screen = minfirstline << linedbl;
+	max_drawn_amiga_line = -1;
 
-    if (native2amiga_line_map)
-	free (native2amiga_line_map);
-    if (amiga2aspect_line_map)
-	free (amiga2aspect_line_map);
+  h = gfxvidinfo.drawbuffer.outheight;
+  if (h == 0)
+	  /* Do nothing if the gfx driver hasn't initialized the screen yet */
+	  return;
 
-    /* At least for this array the +1 is necessary. */
-    amiga2aspect_line_map = (int *)xmalloc (sizeof (int) * (MAXVPOS + 1)*2 + 1);
-    native2amiga_line_map = (int *)xmalloc (sizeof (int) * visible_height);
+  if (native2amiga_line_map)
+  	xfree (native2amiga_line_map);
+	if (amiga2aspect_line_map)
+		xfree (amiga2aspect_line_map);
 
-    maxl = (MAXVPOS + 1);
-    min_ypos_for_screen = minfirstline;
-    max_drawn_amiga_line = -1;
-    for (i = 0; i < maxl; i++) {
-	int v = (int) (i - min_ypos_for_screen);
-	if (v >= visible_height && max_drawn_amiga_line == -1)
-	    max_drawn_amiga_line = i - min_ypos_for_screen;
-	if (i < min_ypos_for_screen || v >= visible_height)
-	    v = -1;
-	amiga2aspect_line_map[i] = v;
-    }
+	/* At least for this array the +1 is necessary. */
+	amiga2aspect_line_map = xmalloc (int, (MAXVPOS + 1) * 2 + 1);
+  native2amiga_line_map = xmalloc (int, h);
 
-    for (i = visible_height; i--;)
-	native2amiga_line_map[i] = -1;
+	for (i = 0; i < maxl; i++) {
+		int v = i - min_ypos_for_screen;
+		if (v >= h && max_drawn_amiga_line < 0)
+			max_drawn_amiga_line = v;
+		if (i < min_ypos_for_screen || v >= h)
+			v = -1;
+		amiga2aspect_line_map[i] = v;
+	}
+	if (max_drawn_amiga_line < 0)
+		max_drawn_amiga_line = maxl - min_ypos_for_screen;
 
-    for (i = maxl-1; i >= min_ypos_for_screen; i--) {
-	int j;
-	if (amiga2aspect_line_map[i] == -1)
-	    continue;
-	for (j = amiga2aspect_line_map[i]; j < visible_height && native2amiga_line_map[j] == -1; j++)
-	    native2amiga_line_map[j] = i;
-    }
+  for (i = 0; i < h; i++)
+  	native2amiga_line_map[i] = -1;
+
+	for (i = maxl - 1; i >= min_ypos_for_screen; i--) {
+    int j;
+		if (amiga2aspect_line_map[i] == -1)
+			continue;
+  	for (j = amiga2aspect_line_map[i]; j < h && native2amiga_line_map[j] == -1; j++)
+	    native2amiga_line_map[j] = (i + currprefs.pandora_vertical_offset) >> linedbl;
+  }
 }
 
 /*
  * One drawing frame has been finished. Tell the graphics code about it.
+* Note that the actual flush_screen() call is a no-op for all reasonable
+* systems.
  */
-static __inline__ void do_flush_screen ()
+STATIC_INLINE void do_flush_screen ()
 {
-	flush_block ();
   unlockscr ();
+}
+
+/* We only save hardware registers during the hardware frame. Now, when
+ * drawing the frame, we expand the data into a slightly more useful
+ * form. */
+static void pfield_expand_dp_bplcon (void)
+{
+	bool pfield_mode_changed = false;
+
+  bplres = dp_for_drawing->bplres;
+  bplplanecnt = dp_for_drawing->nr_planes;
+  bplham = dp_for_drawing->ham_seen;
+  if (aga_mode) {
+  	bplehb = (dp_for_drawing->bplcon0 & 0x7010) == 0x6000;
+    bpldualpf2of = (dp_for_drawing->bplcon3 >> 10) & 7;
+    sbasecol[0] = ((dp_for_drawing->bplcon4 >> 4) & 15) << 4;
+    sbasecol[1] = ((dp_for_drawing->bplcon4 >> 0) & 15) << 4;
+    bplxor = dp_for_drawing->bplcon4 >> 8;
+  } else
+  	bplehb = (dp_for_drawing->bplcon0 & 0xFC00) == 0x6000 || (dp_for_drawing->bplcon0 & 0xFC00) == 0x7000;
+	if ((currprefs.chipset_mask & CSMASK_ECS_DENISE) && (dp_for_drawing->bplcon2 & 0x0200))
+		bplehb = 0;
+	int oecsshres = ecsshres;
+	ecsshres = bplres == RES_SUPERHIRES && (currprefs.chipset_mask & CSMASK_ECS_DENISE) && !(currprefs.chipset_mask & CSMASK_AGA);
+	pfield_mode_changed = oecsshres != ecsshres;
+    
+  plf1pri = dp_for_drawing->bplcon2 & 7;
+  plf2pri = (dp_for_drawing->bplcon2 >> 3) & 7;
+  plf_sprite_mask = 0xFFFF0000 << (4 * plf2pri);
+  plf_sprite_mask |= (0x0000FFFF << (4 * plf1pri)) & 0xFFFF;
+  plf_sprite_mask_n16 = ~(plf_sprite_mask >> 16);
+  bpldualpf = (dp_for_drawing->bplcon0 & 0x400) == 0x400;
+  bpldualpfpri = (dp_for_drawing->bplcon2 & 0x40) == 0x40;
+
+	// BYPASS: HAM and EHB select bits are ignored
+	if (bplbypass != (dp_for_drawing->bplcon0 & 0x20) != 0) {
+		bpland = 0xff;
+		bplbypass = (dp_for_drawing->bplcon0 & 0x20) != 0;
+		pfield_mode_changed = true;
+	}
+	if (bplbypass) {
+		if (bplham && bplplanecnt == 6)
+			bpland = 0x0f;
+		if (bplham && bplplanecnt == 8)
+			bpland = 0xfc;
+		bplham = 0;
+		if (bplehb)
+			bpland = 31;
+		bplehb = 0;
+	}
+
+	if (pfield_mode_changed)
+		pfield_set_linetoscr();
+}
+
+static bool isham (uae_u16 bplcon0)
+{
+  int p = GET_PLANES (bplcon0);
+  if (!(bplcon0 & 0x800))
+	  return 0;
+  if (aga_mode) {
+	  // AGA only has 6 or 8 plane HAM
+	  if (p == 6 || p == 8)
+	    return 1;
+  } else {
+	  // OCS/ECS also supports 5 plane HAM
+	  if (GET_RES_DENISE (bplcon0) > 0)
+	    return 0;
+	  if (p >= 5)
+	    return 1;
+  }
+  return 0;
+}
+
+static void pfield_expand_dp_bplconx (int regno, int v)
+{
+  regno -= 0x1000;
+  switch (regno)
+  {
+	  case 0x100: // BPLCON0
+      dp_for_drawing->bplcon0 = v;
+      dp_for_drawing->bplres = GET_RES_DENISE(v);
+      dp_for_drawing->nr_planes = GET_PLANES(v);
+	    dp_for_drawing->ham_seen = isham (v);
+      break;
+	  case 0x104: // BPLCON2
+      dp_for_drawing->bplcon2 = v;
+      break;
+  	case 0x106: // BPLCON3
+      dp_for_drawing->bplcon3 = v;
+      break;
+    case 0x10c: // BPLCON4
+      dp_for_drawing->bplcon4 = v;
+      break;
+  }
+  pfield_expand_dp_bplcon();
+	set_res_shift(lores_shift - bplres);
 }
 
 static int drawing_color_matches;
@@ -1915,163 +1930,154 @@ static enum { color_match_acolors, color_match_full } color_match_type;
 
 /* Set up colors_for_drawing to the state at the beginning of the currently drawn
    line.  Try to avoid copying color tables around whenever possible.  */
-static __inline__ void adjust_drawing_colors (int ctable, int need_full)
+static void adjust_drawing_colors (int ctable, int need_full)
 {
-    if (drawing_color_matches != ctable)
-    {
-		if (need_full)
-		{
+	if (drawing_color_matches != ctable || need_full < 0) {
+  	if (need_full) {
 			color_reg_cpy (&colors_for_drawing, curr_color_tables + ctable);
 			color_match_type = color_match_full;
-		}
-		else
-		{
-			uae4all_memcpy (colors_for_drawing.acolors, curr_color_tables[ctable].acolors,
+  	} else {
+			memcpy (colors_for_drawing.acolors, curr_color_tables[ctable].acolors,
 			sizeof colors_for_drawing.acolors);
+			colors_for_drawing.extra = curr_color_tables[ctable].extra;
 			color_match_type = color_match_acolors;
-		}
+  	}
 		drawing_color_matches = ctable;
-    }
-    else if (need_full && color_match_type != color_match_full)
-    {
+  } else if (need_full && color_match_type != color_match_full) {
 		color_reg_cpy (&colors_for_drawing, &curr_color_tables[ctable]);
 		color_match_type = color_match_full;
-    }
+  }
 }
 
-static _INLINE_ void do_color_changes (line_draw_func worker_border, line_draw_func worker_pfield)
+STATIC_INLINE void do_color_changes (line_draw_func worker_border, line_draw_func worker_pfield)
 {
-    int i;
-    int lastpos = var_VISIBLE_LEFT_BORDER;
+  int i;
+  int lastpos = visible_left_border;
+  int endpos = visible_right_border;
 
-    for (i = dip_for_drawing->first_color_change; i <= dip_for_drawing->last_color_change; i++)
-    {
-		int regno = curr_color_changes[i].regno;
-		unsigned int value = curr_color_changes[i].value;
-		int nextpos, nextpos_in_range;
-		if (i == dip_for_drawing->last_color_change)
-			nextpos = var_VISIBLE_RIGHT_BORDER;
-		else
-			nextpos = coord_hw_to_window_x (curr_color_changes[i].linepos << 1);
+  for (i = dip_for_drawing->first_color_change; i <= dip_for_drawing->last_color_change; i++) {
+	  int nextpos, nextpos_in_range;
 
-		nextpos_in_range = nextpos;
-		if (nextpos > var_VISIBLE_RIGHT_BORDER)
-			nextpos_in_range = var_VISIBLE_RIGHT_BORDER;
+	  if (i == dip_for_drawing->last_color_change)
+      nextpos = endpos;
+	  else
+		  nextpos = coord_hw_to_window_x (curr_color_changes[i].linepos);
 
-		if (nextpos_in_range > lastpos)
-		{
-			if (lastpos < playfield_start)
-			{
-			int t = nextpos_in_range <= playfield_start ? nextpos_in_range : playfield_start;
-			(*worker_border) (lastpos, t);
-			lastpos = t;
-			}
-		}
-		if (nextpos_in_range > lastpos)
-		{
-			if (lastpos >= playfield_start && lastpos < playfield_end)
-			{
-			int t = nextpos_in_range <= playfield_end ? nextpos_in_range : playfield_end;
-			(*worker_pfield) (lastpos, t);
-			lastpos = t;
-			}
-		}
-		if (nextpos_in_range > lastpos)
-		{
-			if (lastpos >= playfield_end)
+	  nextpos_in_range = nextpos;
+    if (nextpos > endpos)
+      nextpos_in_range = endpos;
+
+		// left border (hblank end to playfield start)
+	  if (nextpos_in_range > lastpos && lastpos < playfield_start) {
+		  int t = nextpos_in_range <= playfield_start ? nextpos_in_range : playfield_start;
+		  (*worker_border) (lastpos, t);
+		  lastpos = t;
+	  }
+
+		// playfield
+	  if (nextpos_in_range > lastpos && lastpos >= playfield_start && lastpos < playfield_end) {
+		  int t = nextpos_in_range <= playfield_end ? nextpos_in_range : playfield_end;
+		  (*worker_pfield) (lastpos, t);
+		  lastpos = t;
+	  }
+
+		// right border (playfield end to hblank start)
+	  if (nextpos_in_range > lastpos && lastpos >= playfield_end) {
 			(*worker_border) (lastpos, nextpos_in_range);
-			lastpos = nextpos_in_range;
-		}
-		if (i != dip_for_drawing->last_color_change)
-		{
-			if (regno != -1)
-			{
-			color_reg_set (&colors_for_drawing, regno, value);
-			colors_for_drawing.acolors[regno] = getxcolor (value);
-			}
-		}
-		if (lastpos >= var_VISIBLE_RIGHT_BORDER)
-			break;
-    }
-}
+		  lastpos = nextpos_in_range;
+	  }
 
-/* We only save hardware registers during the hardware frame. Now, when
- * drawing the frame, we expand the data into a slightly more useful
- * form. */
-static __inline__ void pfield_expand_dp_bplcon (void)
-{
-    int brdblank_2;
-    static int b2;
-
-    bplres = dp_for_drawing->bplres;
-    bplplanecnt = dp_for_drawing->nr_planes;
-    bplham = dp_for_drawing->ham_seen;
-
-    if (currprefs.chipset_mask & CSMASK_AGA) {
-    	/* The KILLEHB bit exists in ECS, but is apparently meant for Genlock
-    	 * stuff, and it's set by some demos (e.g. Andromeda Seven Seas) */
-    	bplehb = ((dp_for_drawing->bplcon0 & 0xFCC0) == 0x6000 && !(dp_for_drawing->bplcon2 & 0x200));
-        bpldualpf2of = (dp_for_drawing->bplcon3 >> 10) & 7;
-        sbasecol[0] = ((dp_for_drawing->bplcon4 >> 4) & 15) << 4;
-        sbasecol[1] = ((dp_for_drawing->bplcon4 >> 0) & 15) << 4;
-    } else {
-    	bplehb = (dp_for_drawing->bplcon0 & 0xFC00) == 0x6000;
-    }
-    plf1pri = dp_for_drawing->bplcon2 & 7;
-    plf2pri = (dp_for_drawing->bplcon2 >> 3) & 7;
-    plf_sprite_mask = 0xFFFF0000 << (4 * plf2pri);
-    plf_sprite_mask |= (0x0000FFFF << (4 * plf1pri)) & 0xFFFF;
-    bpldualpf = (dp_for_drawing->bplcon0 & 0x400) == 0x400;
-    bpldualpfpri = (dp_for_drawing->bplcon2 & 0x40) == 0x40;
-}
-
-static __inline__ void pfield_draw_line_1 (int lineno) {
-   pfield_doline (lineno);
-
-   adjust_drawing_colors (dp_for_drawing->ctable, dp_for_drawing->ham_seen || bplehb);
-   
-   /* The problem is that we must call decode_ham() BEFORE we do the
-    * sprites. */
-   if (dp_for_drawing->ham_seen)
-   {
-      init_ham_decoding ();
-      if (dip_for_drawing->nr_color_changes == 0)
-      {
-         /* The easy case: need to do HAM decoding only once for the
-          * full line. */
-         decode_ham (var_VISIBLE_LEFT_BORDER, var_VISIBLE_RIGHT_BORDER);
+	  if (i != dip_for_drawing->last_color_change) {
+  	  int regno = curr_color_changes[i].regno;
+  	  unsigned int value = curr_color_changes[i].value;
+      if (regno >= 0x1000) {
+	      pfield_expand_dp_bplconx (regno, value);
+		  } else if (regno >= 0) {
+			  if (regno == 0 && (value & COLOR_CHANGE_BRDBLANK)) {
+				colors_for_drawing.extra &= ~(1 << CE_BORDERBLANK);
+				colors_for_drawing.extra &= ~(1 << CE_BORDERSPRITE);
+				colors_for_drawing.extra |= (value & 1) != 0 ? (1 << CE_BORDERBLANK) : 0;
+				colors_for_drawing.extra |= (value & 3) == 2 ? (1 << CE_BORDERSPRITE) : 0;
+        } else {
+		      color_reg_set (&colors_for_drawing, regno, value);
+		      colors_for_drawing.acolors[regno] = getxcolor (value);
+		    }
       }
-      else
-      {
-         do_color_changes (dummy_worker, decode_ham);
-         adjust_drawing_colors (dp_for_drawing->ctable, dp_for_drawing->ham_seen || bplehb);
-      }
-      bplham = dp_for_drawing->ham_at_start;
-   }
+	  }
+	  if (lastpos >= endpos)
+		  break;
+  }
 }
 
-static __inline__ void pfield_draw_line (int lineno, int gfx_ypos)
+STATIC_INLINE bool is_color_changes(struct draw_info *di)
 {
-   xlinebuffer = row_map[gfx_ypos];
-	 if(mainMenu_displayHires)
-	 		xlinebuffer -= (var_LINETOSCR_X_ADJUST_BYTES + moveX) << 1;
-	 else
-   		xlinebuffer -= var_LINETOSCR_X_ADJUST_BYTES + moveX;
+	int changes = di->nr_color_changes;
+	return changes > 0;
+}
 
-   dp_for_drawing = line_decisions + lineno;
-   dip_for_drawing = curr_drawinfo + lineno;
+#ifdef __vita__
+/* Part of the output with bitplanes, for the frontend: the picture without
+   its border. Stays as it was while a frame shows none. */
+struct vita_rect { int left, top, right, bottom; };
+struct vita_rect vita_picture;
+static struct vita_rect this_picture = { 1 << 16, 1 << 16, 0, 0 };
+#endif
+
+static void pfield_draw_line (int lineno, int gfx_ypos, int follow_ypos)
+{
+	int border = 0;
+	int do_double = 0;
+	bool have_color_changes;
+
+  dp_for_drawing = line_decisions + lineno;
+  dip_for_drawing = curr_drawinfo + lineno;
+
+  if(currprefs.gfx_vresolution && !interlace_seen) {
+    if(nextline_as_previous) {
+      nextline_as_previous = false;
+      return;
+    }
+    nextline_as_previous = true;
+    if(follow_ypos >= 0)    
+      do_double = 1;
+  }
+	if (dp_for_drawing->plfleft < 0)
+		border = 1;
+
+	have_color_changes = is_color_changes(dip_for_drawing);
    
-	if (dp_for_drawing->plfleft != -1)
-	{
+  xlinebuffer = row_map[gfx_ypos];
+	xlinebuffer -= linetoscr_x_adjust_pixbytes;
+
+	if (border == 0) {
 		pfield_expand_dp_bplcon ();
 		pfield_init_linetoscr ();
-		pfield_draw_line_1 (lineno);
+#ifdef __vita__
+		if (dp_for_drawing->nr_planes > 0 && playfield_end > playfield_start) {
+			if (gfx_ypos < this_picture.top) this_picture.top = gfx_ypos;
+			if (gfx_ypos >= this_picture.bottom) this_picture.bottom = gfx_ypos + 1;
+			if (playfield_start - visible_left_border < this_picture.left) this_picture.left = playfield_start - visible_left_border;
+			if (playfield_end - visible_left_border > this_picture.right) this_picture.right = playfield_end - visible_left_border;
+		}
+#endif
+    pfield_doline (lineno);
+
+    adjust_drawing_colors (dp_for_drawing->ctable, dp_for_drawing->ham_seen || bplehb || ecsshres);
+   
+    /* The problem is that we must call decode_ham() BEFORE we do the sprites. */
+    if (dp_for_drawing->ham_seen) {
+      init_ham_decoding ();
+      do_color_changes (dummy_worker, decode_ham);
+	    if (have_color_changes) {
+				// do_color_changes() did color changes, reset colors back to original state
+        adjust_drawing_colors (dp_for_drawing->ctable, -1);
+				pfield_expand_dp_bplcon ();
+      }
+			ham_decode_pixel = src_pixel;
+      bplham = dp_for_drawing->ham_at_start;
+    }
       
-		/* Lines in which sprites are drawn (transparent color is ignored),
-		* have to be redrawn as well.
-		*/
-		if (dip_for_drawing->nr_sprites)
-		{
+		if (dip_for_drawing->nr_sprites) {
 			int i;
 			decide_draw_sprites();
 			for (i = 0; i < dip_for_drawing->nr_sprites; i++) {
@@ -2080,704 +2086,284 @@ static __inline__ void pfield_draw_line (int lineno, int gfx_ypos)
 			}
 		}
    
-		/* Line was changed or sprites have been drawn in it? */
-		do_color_changes ((void (*)(int, int))pfield_do_fill_line, (void (*)(int, int))pfield_do_linetoscr);
-	}
-	else
-	{
+  	do_color_changes (pfield_do_fill_line, pfield_do_linetoscr);
+
+  	if (do_double) {
+  		memcpy (row_map[follow_ypos], row_map[gfx_ypos], gfxvidinfo.drawbuffer.pixbytes * gfxvidinfo.drawbuffer.outwidth);
+  	}
+
+	} else { // border > 0: top or bottom border
+		bool dosprites = false;
+
 		adjust_drawing_colors (dp_for_drawing->ctable, 0);
-		if (dip_for_drawing->nr_color_changes == 0)
-		{
-			fill_line ();
-		}
-		else
-		{
-			playfield_start = var_VISIBLE_RIGHT_BORDER;
-			playfield_end = var_VISIBLE_RIGHT_BORDER;
-			do_color_changes((void (*)(int, int))pfield_do_fill_line, (void (*)(int, int))pfield_do_fill_line);
-		}
-	}
-}
-
-static _INLINE_ void init_drawing_frame (void)
-{
-    init_hardware_for_drawing_frame ();
-
-    linestate_first_undecided = 0;
-
-    thisframe_y_adjust = minfirstline;
-
-    thisframe_y_adjust_real = thisframe_y_adjust + moveY;
-    max_ypos_thisframe = (maxvpos - thisframe_y_adjust);
-
-    max_diwstop = 0;
-    min_diwstart = 10000;
-
-    drawing_color_matches = -1;
-    
-    if (currprefs.chipset_mask & CSMASK_AGA)
-    	ham_lastcolor_pix0 = colors_for_drawing.color_regs_aga[0];
-    else
-    	ham_lastcolor_pix0 = colors_for_drawing.color_uae_regs_ecs[0];
-}
-
-/*
- * Some code to put status information on the screen.
- */
-#define TD_PADX 10
-#define TD_PADY 2
-#define TD_WIDTH 32
-#define TD_LED_WIDTH 24
-#define TD_LED_HEIGHT 4
-
-#define TD_RIGHT 1
-#define TD_BOTTOM 2
-
-static int td_pos = (TD_RIGHT|TD_BOTTOM);
-
-#define TD_NUM_WIDTH 7
-#define TD_NUM_HEIGHT 7
-
-#define TD_TOTAL_HEIGHT (TD_PADY * 2 + TD_NUM_HEIGHT)
-
-static const char *numbers = { /* ugly */
-"------ ------ ------ ------ ------ ------ ------ ------ ------ ------ "
-"-xxxxx ---xx- -xxxxx -xxxxx -x---x -xxxxx -xxxxx -xxxxx -xxxxx -xxxxx "
-"-x---x ----x- -----x -----x -x---x -x---- -x---- -----x -x---x -x---x "
-"-x---x ----x- -xxxxx -xxxxx -xxxxx -xxxxx -xxxxx ----x- -xxxxx -xxxxx "
-"-x---x ----x- -x---- -----x -----x -----x -x---x ---x-- -x---x -----x "
-"-xxxxx ----x- -xxxxx -xxxxx -----x -xxxxx -xxxxx ---x-- -xxxxx -xxxxx "
-"------ ------ ------ ------ ------ ------ ------ ------ ------ ------ "
-};
-
-static const char *letters = { /* ugly */
-"------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ "
-"-xxxxx -xxxxx -xxxxx -xxxx- -xxxxx -xxxxx -xxxxx -x---x --xx-- -----x -x--x- -x---- -x---x -x---x --xxx- -xxxx- -xxxx- -xxxx- -xxxxx -xxxxx -x---x -x---x -x---x -x---x -x---x -xxxxx "
-"-x---x -x---x -x---- -x---x -x---- -x---- -x---- -x---x --xx-- -----x -x-x-- -x---- -xxxxx -xx--x -x---x -x---x -x---- -x---x -x---- ---x-- -x---x -x---x --x-x- --x-x- -x---x ----x- "
-"-xxxxx -xxxxx -x---- -x---x -xxxxx -xxxx- -xxxxx -xxxxx --xx-- -----x -xx--- -x---- -x---x -x-x-x -x---x -xxxx- -x---- -xxxx- -xxxxx ---x-- -x---x -x---x ---x-- ---x-- -x-x-x ---x-- "
-"-x---x -x---x -x---- -x---x -x---- -x---- -x---x -x---x --xx-- -x---x -x-x-- -x---- -x---x -x--xx -x---x -x---- -x---- -x-x-- -----x ---x-- -x---x -xx-xx --x-x- ---x-- -xx-xx --x--- "
-"-x---x -xxxxx -xxxxx -xxxx- -xxxxx -x---- -xxxxx -x---x --xx-- -xxxxx -x--x- -xxxx- -x---x -x---x --xxx- -x---- -xxxx- -x--xx -xxxxx ---x-- --xxx- ---x-- -x---x ---x-- -x---x -xxxxx "
-"------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ ------ "
-};
-
-
-static __inline__ void putpixel (int x, xcolnr c8)
-{
-	uae_u16 *p = (uae_u16 *)xlinebuffer + x;
-	*p = c8;
-}
-
-static _INLINE_ void write_tdnumber (int x, int y, int num)
-{
-    int j;
-    uae_u8 *numptr;
-    numptr = (uae_u8 *)(numbers + num * TD_NUM_WIDTH + 10 * TD_NUM_WIDTH * y);
-    for (j = 0; j < TD_NUM_WIDTH; j++) {
-        if (*numptr == 'x') {
-            putpixel (x + j, xcolors[0xfff]);
-        } else if (j > 0 && *(numptr - 1) == 'x') {
-            putpixel (x + j, xcolors[0x112]);
-        }
-        numptr++;
-    }
-}
-
-static _INLINE_ void write_tdletter (int x, int y, char ch)
-{
-    int j;
-    uae_u8 *numptr;
-    numptr = (uae_u8 *)(letters + (ch - 65) * TD_NUM_WIDTH + 26 * TD_NUM_WIDTH * y);
-    for (j = 0; j < TD_NUM_WIDTH; j++) {
-        if (*numptr == 'x') {
-            putpixel (x + j, xcolors[0xfff]);
-        } else if (j > 0 && *(numptr - 1) == 'x') {
-            putpixel (x + j, xcolors[0x112]);
-        }
-        numptr++;
-    }
-}
-
-static _INLINE_ void status_led_style (int led, int *track, int *on, int *hi_rgb, int *mid_rgb, int *lo_rgb, int *rim_rgb)
-{
-    if (led > 0) {
-        *track = gui_data.drive_track[led - 1];
-        *on = gui_data.drive_motor[led - 1];
-        *hi_rgb  = *on ? 0x9fd : 0x243;
-        *mid_rgb = *on ? 0x2d6 : 0x132;
-        *lo_rgb  = *on ? 0x183 : 0x021;
-        *rim_rgb = *on ? 0x6fb : 0x244;
-    } else if (led < -1) {
-        *track = idletime_percent;
-        *on = 1;
-        *hi_rgb  = 0x469;
-        *mid_rgb = 0x246;
-        *lo_rgb  = 0x124;
-        *rim_rgb = 0x58b;
-    } else if (led < 0) {
-        *track = gui_data.fps;
-        *on = gui_data.powerled;
-        *hi_rgb  = *on ? 0xf89 : 0x422;
-        *mid_rgb = *on ? 0xe23 : 0x311;
-        *lo_rgb  = *on ? 0x811 : 0x100;
-        *rim_rgb = *on ? 0xfab : 0x322;
-    } else {
-        *track = -2;
-        int state = is_cd32_mode() ? ((gui_data.cdled != HDLED_OFF) ? gui_data.cdled : gui_data.hdled) : gui_data.hdled;
-        switch (state) {
-            case HDLED_OFF:
-                *on = 0;
-                *hi_rgb  = 0x235;
-                *mid_rgb = 0x124;
-                *lo_rgb  = 0x012;
-                *rim_rgb = 0x246;
-                break;
-            case HDLED_READ:
-                *on = 1;
-                *hi_rgb  = 0x9ff;
-                *mid_rgb = 0x2bf;
-                *lo_rgb  = 0x17b;
-                *rim_rgb = 0x7ef;
-                break;
-            default:
-                *on = 1;
-                *hi_rgb  = 0xfd7;
-                *mid_rgb = 0xf71;
-                *lo_rgb  = 0xa40;
-                *rim_rgb = 0xfe9;
-                break;
-        }
-    }
-}
-
-static _INLINE_ int status_area_lines (void)
-{
-    return auto_display_area_lines > 0 ? auto_display_area_lines : mainMenu_displayedLines;
-}
-
-static _INLINE_ int status_gfxvid_width (void)
-{
-    int gfxvid_width;
-
-    if (auto_display_status_width > 0)
-        gfxvid_width = auto_display_status_width;
-    else if (displayAutoMode)
-        gfxvid_width = mainMenu_displayHires ? 640 : 320;
-    else if (mainMenu_displayHires)
-        gfxvid_width = var_GFXVIDINFO_WIDTH * 2;
-    else
-        gfxvid_width = var_GFXVIDINFO_WIDTH;
-
-    if (prSDLScreen != NULL) {
-        int row_pixels = (int)(prSDLScreen->pitch / GFXVIDINFO_PIXBYTES);
-        if (gfxvid_width > row_pixels)
-            gfxvid_width = row_pixels;
-    }
-    return gfxvid_width;
-}
-
-static _INLINE_ void draw_status_line (int line, int top_mode)
-{
-    int x, y, j, led, on;
-    int hi_rgb, mid_rgb, lo_rgb, rim_rgb;
-    int track;
-    int gfxvid_width = status_gfxvid_width();
-
-    if (gfxvid_width < TD_PADX + TD_LED_WIDTH)
-        gfxvid_width = TD_PADX + TD_LED_WIDTH;
-
-    if (td_pos & TD_RIGHT)
-        x = gfxvid_width - TD_PADX - 6 * TD_WIDTH;
-    else
-        x = TD_PADX;
-
-    y = top_mode ? line : line - (status_area_lines() - TD_TOTAL_HEIGHT);
-    xlinebuffer = row_map[line];
-    x += 100 - (TD_WIDTH * (mainMenu_drives - 1)) - TD_WIDTH;
-
-    if (x + TD_LED_WIDTH + TD_WIDTH * (mainMenu_drives + 2) > gfxvid_width)
-        x = gfxvid_width - TD_LED_WIDTH - TD_WIDTH * (mainMenu_drives + 2);
-    if (x < TD_PADX)
-        x = TD_PADX;
-
-    int dock_start = x - 5;
-    if (dock_start < 0) dock_start = 0;
-    int dock_end = x + (mainMenu_drives + 2) * TD_WIDTH + TD_LED_WIDTH + 5;
-    if (dock_end > gfxvid_width) dock_end = gfxvid_width;
-
-    xcolnr dock_col;
-    if (y == 0)
-        dock_col = xcolors[0x246];
-    else if (y == TD_TOTAL_HEIGHT - 1)
-        dock_col = xcolors[0x012];
-    else
-        dock_col = xcolors[0x112];
-
-    for (j = dock_start; j < dock_end; j++) {
-        if ((y == 0 || y == TD_TOTAL_HEIGHT - 1) && (j == dock_start || j == dock_end - 1))
-            continue;
-        putpixel(j, dock_col);
-    }
-
-    for (led = -2; led < (mainMenu_drives + 1); led++) {
-        status_led_style(led, &track, &on, &hi_rgb, &mid_rgb, &lo_rgb, &rim_rgb);
-
-        xcolnr body_col;
-        if (y == 0)
-            body_col = xcolors[rim_rgb];
-        else if (y == TD_TOTAL_HEIGHT - 1)
-            body_col = xcolors[0x011];
-        else if (y <= 2)
-            body_col = xcolors[hi_rgb];
-        else if (y >= TD_TOTAL_HEIGHT - 3)
-            body_col = xcolors[lo_rgb];
-        else
-            body_col = xcolors[mid_rgb];
-
-        xcolnr side_col = xcolors[on ? rim_rgb : 0x234];
-
-        for (j = 0; j < TD_LED_WIDTH; j++) {
-            if ((y == 0 || y == TD_TOTAL_HEIGHT - 1) && (j == 0 || j == TD_LED_WIDTH - 1))
-                continue;
-            if (j == 0 || j == TD_LED_WIDTH - 1)
-                putpixel(x + j, side_col);
-            else
-                putpixel(x + j, body_col);
-        }
-
-        if (y >= TD_PADY && y - TD_PADY < TD_NUM_HEIGHT) {
-            if (track >= 0) {
-                int tn = track >= 100 ? 3 : 2;
-                int offs = (TD_LED_WIDTH - tn * TD_NUM_WIDTH) / 2;
-                if (track >= 100) {
-                    write_tdnumber(x + offs, y - TD_PADY, track / 100);
-                    offs += TD_NUM_WIDTH;
-                }
-                write_tdnumber(x + offs, y - TD_PADY, (track / 10) % 10);
-                write_tdnumber(x + offs + TD_NUM_WIDTH, y - TD_PADY, track % 10);
-            } else if (is_cd32_mode()) {
-                int offs = (TD_LED_WIDTH - 2 * TD_NUM_WIDTH) / 2;
-                write_tdletter(x + offs, y - TD_PADY, 'C');
-                write_tdletter(x + offs + TD_NUM_WIDTH, y - TD_PADY, 'D');
-            } else if (nr_units(currprefs.mountinfo) > 0) {
-                int offs = (TD_LED_WIDTH - 2 * TD_NUM_WIDTH) / 2;
-                write_tdletter(x + offs, y - TD_PADY, 'H');
-                write_tdletter(x + offs + TD_NUM_WIDTH, y - TD_PADY, 'D');
-            }
-        }
-        x += TD_WIDTH;
-    }
-}
-
-static _INLINE_ void draw_status_vertical (int line)
-{
-    int gfxvid_width = status_gfxvid_width();
-    int x;
-    int i;
-    int segment_h = 8;
-    int segment_gap = 3;
-    int count = mainMenu_drives + 3;
-    int total_h;
-    int first_y;
-    int segment;
-    int sub_y;
-    int on;
-    int track;
-    int hi_rgb, mid_rgb, lo_rgb, rim_rgb;
-    xcolnr c;
-
-    if (gfxvid_width < TD_PADX + 24)
-        gfxvid_width = TD_PADX + 24;
-
-    if (count < 3) count = 3;
-    if (count > 8) count = 8;
-    total_h = count * segment_h + (count - 1) * segment_gap;
-    first_y = (status_area_lines() - total_h) / 2;
-    x = gfxvid_width - TD_PADX - 12;
-    if (x < TD_PADX)
-        x = TD_PADX;
-    xlinebuffer = row_map[line];
-
-    if (line < first_y - 2 || line > first_y + total_h + 1)
-        return;
-
-    for (i = -2; i < 14; i++)
-        putpixel(x + i, xcolors[0x112]);
-
-    segment = (line - first_y) / (segment_h + segment_gap);
-    sub_y = (line - first_y) % (segment_h + segment_gap);
-    if (line < first_y || segment < 0 || segment >= count || sub_y >= segment_h)
-        return;
-
-    status_led_style(segment - 2, &track, &on, &hi_rgb, &mid_rgb, &lo_rgb, &rim_rgb);
-    if (sub_y == 0) c = xcolors[rim_rgb];
-    else if (sub_y == segment_h - 1) c = xcolors[0x011];
-    else if (sub_y <= 2) c = xcolors[hi_rgb];
-    else if (sub_y >= segment_h - 2) c = xcolors[lo_rgb];
-    else c = xcolors[mid_rgb];
-
-    for (i = 0; i < 12; i++) {
-        if ((sub_y == 0 || sub_y == segment_h - 1) && (i == 0 || i == 11))
-            continue;
-        if (i == 0 || i == 11)
-            putpixel(x + i, xcolors[on ? rim_rgb : 0x234]);
-        else
-            putpixel(x + i, c);
-    }
-}
-
-void check_all_prefs(void)
-{
-
-	check_prefs_changed_audio ();
-	check_prefs_changed_custom ();
-	init_row_map ();
-	init_aspect_maps ();
-	notice_screen_contents_lost ();
-	notice_new_xcolors ();
-}
-
-
-static int auto_crop_first = -1;
-static int auto_crop_last = -1;
-static int auto_crop_shrink_timer = 0;
-static int auto_crop_cached_start = -1;
-static int auto_crop_throttle = 0;
-
-void reset_auto_crop(void)
-{
-    auto_crop_first = -1;
-    auto_crop_last = -1;
-    auto_crop_shrink_timer = 0;
-    auto_crop_cached_start = -1;
-    auto_crop_throttle = 0;
-    reset_auto_display();
-}
-
-static _INLINE_ void finish_drawing_frame (void)
-{
-	int i;
-
-	lockscr();
-
-	int auto_display = 0;
-	int auto_start_line = -1;
-
-	if (auto_display_needs_clear > 0 && !displayAutoMode) {
-#ifdef __PSP2__
-		SDL_Surface *clear_target = vita_filters_get_emu_surface();
-		uae4all_memclr (gfx_mem, gfx_rowbytes * (unsigned)(clear_target != NULL ? clear_target->h : mainMenu_displayedLines));
-#else
-		uae4all_memclr (gfx_mem, gfx_rowbytes * (unsigned)(prSDLScreen != NULL ? prSDLScreen->h : mainMenu_displayedLines));
-#endif
-		auto_display_needs_clear--;
-	}
-
-	if (displayAutoMode) {
-		int auto_scan_end = linestate_first_undecided;
-		if (auto_scan_end > maxvpos + 1)
-			auto_scan_end = maxvpos + 1;
-		if (auto_scan_end < minfirstline)
-			auto_scan_end = minfirstline;
-
-		struct AutoDisplayRect frameRect;
-		auto_display_scan_decisions (line_decisions, curr_drawinfo, auto_scan_end,
-			diwfirstword, diwlastword, plffirstline, plflastline,
-			minfirstline, maxvpos, max_diwlastword,
-			AUTO_DISPLAY_SURFACE_HEIGHT, &frameRect);
-		auto_display_commit (&autoDisplayRect, &frameRect, minfirstline, maxvpos,
-			AUTO_DISPLAY_SURFACE_HEIGHT, AUTO_DISPLAY_SHRINK_FRAMES, &auto_display_timer);
-		if (autoDisplayRect.valid) {
-			int vleft, vright, vadj;
-			int max_units = max_diwlastword;
-#ifdef __PSP2__
-			SDL_Surface *target_surf = vita_filters_get_emu_surface();
-#else
-			SDL_Surface *target_surf = prSDLScreen;
-#endif
-			if (target_surf != NULL) {
-				int surface_units = autoDisplayRect.hires ? (target_surf->w >> 1) : target_surf->w;
-				if (surface_units < max_units)
-					max_units = surface_units;
-			}
-			auto_display = 1;
-			mainMenu_displayHires = autoDisplayRect.hires;
-			auto_display_source (&autoDisplayRect, max_units, &vleft, &vright, &vadj, &auto_start_line);
-			var_GFXVIDINFO_WIDTH = vright - vleft;
-			var_VISIBLE_LEFT_BORDER = vleft;
-			var_VISIBLE_RIGHT_BORDER = vright;
-			var_LINETOSCR_X_ADJUST_BYTES = vadj - moveX;
-			auto_display_status_width = (vright - vleft) * (autoDisplayRect.hires ? 2 : 1);
-
-			int rect_changed = (auto_display_needs_clear > 0) ||
-				last_cleared_auto_rect.left != autoDisplayRect.left ||
-				last_cleared_auto_rect.width != autoDisplayRect.width ||
-				last_cleared_auto_rect.top != autoDisplayRect.top ||
-				last_cleared_auto_rect.height != autoDisplayRect.height ||
-				last_cleared_auto_rect.hires != autoDisplayRect.hires ||
-				!last_cleared_auto_rect.valid;
-
-			if (rect_changed) {
-				uae4all_memclr (gfx_mem, gfx_rowbytes * (unsigned)(target_surf != NULL ? target_surf->h : mainMenu_displayedLines));
-				last_cleared_auto_rect = autoDisplayRect;
-				if (auto_display_needs_clear > 0)
-					auto_display_needs_clear--;
-				write_log ("[VITA] auto geometry: rect %d,%d %dx%d hires=%d w=%d ladj=%d\n",
-					autoDisplayRect.left, autoDisplayRect.top, autoDisplayRect.width,
-					autoDisplayRect.height, autoDisplayRect.hires, var_GFXVIDINFO_WIDTH,
-					var_LINETOSCR_X_ADJUST_BYTES);
-			}
-		}
-	}
-
-	if(mainMenu_displayHires)
-	{
-		pfield_do_linetoscr=(line_draw_func *)pfield_do_linetoscr_0_640;
-		pfield_do_fill_line=(line_draw_func *)pfield_do_fill_line_0_640;
-	}
-	else
-	{
-		pfield_do_linetoscr=(line_draw_func *)pfield_do_linetoscr_0;
-		pfield_do_fill_line=(line_draw_func *)pfield_do_fill_line_0;
-	}
-
-	int window_first = minfirstline;
-	int window_last = maxvpos;
-	int default_start = (window_first + window_last - mainMenu_displayedLines) / 2;
-	if (default_start < window_first)
-		default_start = window_first;
-	int start_line = default_start;
-
-	if (!auto_display && mainMenu_autoCrop && mainMenu_displayedLines < 286) {
-		if (auto_crop_cached_start != -1 && (++auto_crop_throttle % 16) != 0) {
-			start_line = auto_crop_cached_start;
-		} else {
-			const int crop_margin = 8;
-			int scan_start = window_first;
-			int scan_end = window_last + 1;
-			if (scan_end > linestate_first_undecided)
-				scan_end = linestate_first_undecided;
-			if (scan_end <= scan_start)
-				scan_end = scan_start + 1;
-
-			int frame_first = -1;
-			int frame_last = -1;
-			for (int l = scan_start; l < scan_end; l++) {
-				struct draw_info *dip = curr_drawinfo + l;
-				/* Only actual bitplanes and hardware sprites represent visible game graphics.
-				 * Color changes alone occur during blank Copper palette setups at line 26/310. */
-				if ((line_decisions[l].plfleft != -1 && line_decisions[l].nr_planes > 0) ||
-				    dip->nr_sprites > 0) {
-					if (frame_first == -1) frame_first = l;
-					frame_last = l;
-				}
-			}
-
-			/* The hardware DIW is the reliable per-game envelope. Use it as
-			 * a fallback and union it with rendered-line detection so blank
-			 * score/footer lines are not discarded. */
-			int diw_first = plffirstline;
-			int diw_last = plflastline - 1;
-			if (diw_first >= window_first && diw_first <= window_last &&
-			    diw_last >= diw_first && diw_last <= window_last) {
-				if (frame_first == -1 || diw_first < frame_first)
-					frame_first = diw_first;
-				if (frame_last == -1 || diw_last > frame_last)
-					frame_last = diw_last;
-			}
-
-			if (frame_first == -1) frame_first = default_start;
-			if (frame_last < frame_first) frame_last = scan_end - 1;
-
-			frame_first -= crop_margin;
-			frame_last += crop_margin;
-			if (frame_first < window_first) frame_first = window_first;
-			if (frame_last > window_last) frame_last = window_last;
-
-			/* Expand immediately, but delay shrinking. This keeps the game
-			 * stable during screen transitions while still adapting when the
-			 * game genuinely selects another vertical mode. */
-			if (auto_crop_first == -1) {
-				auto_crop_first = frame_first;
-				auto_crop_last = frame_last;
-				auto_crop_shrink_timer = 0;
-			} else {
-				if (frame_first < auto_crop_first) {
-					auto_crop_first = frame_first;
-					auto_crop_shrink_timer = 0;
-				}
-				if (frame_last > auto_crop_last) {
-					auto_crop_last = frame_last;
-					auto_crop_shrink_timer = 0;
-				}
-				if (frame_first > auto_crop_first || frame_last < auto_crop_last) {
-					auto_crop_shrink_timer++;
-					if (auto_crop_shrink_timer >= 60) {
-						auto_crop_first = frame_first;
-						auto_crop_last = frame_last;
-						auto_crop_shrink_timer = 0;
-					}
-				} else {
-					auto_crop_shrink_timer = 0;
-				}
-			}
-
-			if (auto_crop_first != -1 && auto_crop_last >= auto_crop_first) {
-				int active_height = auto_crop_last - auto_crop_first + 1;
-				if (mainMenu_displayedLines >= active_height) {
-					/* Display mode fits the whole game: center active area with balanced margins */
-					int margin = (mainMenu_displayedLines - active_height) / 2;
-					start_line = auto_crop_first - margin;
-				} else {
-					int active_midpoint = auto_crop_first + active_height / 2;
-					start_line = active_midpoint - mainMenu_displayedLines / 2;
-				}
-			}
-			auto_crop_cached_start = start_line;
-		}
-	}
-
-	if (auto_display) {
-		start_line = auto_start_line;
-		if (start_line < window_first)
-			start_line = window_first;
-		if (start_line + autoDisplayRect.height - 1 > window_last)
-			start_line = window_last - autoDisplayRect.height + 1;
-		if (start_line < window_first)
-			start_line = window_first;
-	} else {
-#if defined(__PSP2__)
-		int screen_offset_lines = (mainMenu_screenOffsetY * mainMenu_displayedLines) / 544;
-		start_line += moveY - screen_offset_lines;
-#else
-		start_line += moveY;
-#endif
-
-		if (start_line < window_first)
-			start_line = window_first;
-		int max_start_line = window_last - mainMenu_displayedLines + 1;
-		if (max_start_line < window_first)
-			max_start_line = window_first;
-		if (start_line > max_start_line)
-			start_line = max_start_line;
-	}
-
-	int draw_lines = auto_display ? autoDisplayRect.height : mainMenu_displayedLines;
-	if (draw_lines > mainMenu_displayedLines)
-		draw_lines = mainMenu_displayedLines;
-	auto_display_area_lines = auto_display ? draw_lines : 0;
-
-	for (i = 0; i < draw_lines; i++) {
-		int active_line = start_line + i;
-		if (active_line < minfirstline || active_line >= linestate_first_undecided || active_line > maxvpos)
-			pfield_draw_line (minfirstline, i);
-		else
-			pfield_draw_line (active_line, i);
-	}
-
-		/* HD LED off delay */
-		static int countdown = HDLED_TIMEOUT;
-		if (gui_data.hdled != HDLED_OFF) 
-		{
-			if (countdown-- <= 0) {
-				gui_data.hdled = HDLED_OFF;
-				countdown = HDLED_TIMEOUT;
-			}
-		} else {
-			countdown = HDLED_TIMEOUT;
+  
+		if (dp_for_drawing->bordersprite_seen && !ce_is_borderblank(colors_for_drawing.extra) && dip_for_drawing->nr_sprites) {
+			dosprites = true;
+			pfield_expand_dp_bplcon ();
+			pfield_init_linetoscr ();
 		}
 
-		/* CD LED off delay */
-		static int cd_countdown = HDLED_TIMEOUT;
-		if (gui_data.cdled != HDLED_OFF) 
-		{
-			if (cd_countdown-- <= 0) {
-				gui_data.cdled = HDLED_OFF;
-				cd_countdown = HDLED_TIMEOUT;
+		if (!dosprites && !have_color_changes)	{
+			// normal border line
+			fill_line_border(lineno);
+
+			if (do_double) {
+				xlinebuffer = row_map[follow_ypos] - linetoscr_x_adjust_pixbytes;
+				fill_line_border(lineno);
 			}
-		} else {
-			cd_countdown = HDLED_TIMEOUT;
-		}
-
-	if (mainMenu_showStatus == 0 || mainMenu_showStatus == 1)
-	{
-		int top_mode = mainMenu_showStatus == 1;
-		int first_line = top_mode ? 0 : status_area_lines() - TD_TOTAL_HEIGHT;
-		if (first_line < 0) first_line = 0;
-		for (i = 0; i < TD_TOTAL_HEIGHT && first_line + i < status_area_lines(); i++)
-			draw_status_line(first_line + i, top_mode);
-	}
-	else if (mainMenu_showStatus == 3)
-	{
-		for (i = 0; i < status_area_lines(); i++)
-			draw_status_vertical(i);
-	}
-	drawfinished=1;
-	do_flush_screen ();
-}
-
-void vsync_handle_redraw (int long_frame, int lof_changed)
-{
-#ifdef __PSP2__
-	SDL_Surface *redraw_target = vita_filters_get_emu_surface();
-	if(redraw_target != NULL && gfx_mem != (char *)redraw_target->pixels)
-	{
-    init_row_map();
-	}
-#else
-	if(gfx_mem != (char *)prSDLScreen->pixels)
-	{
-		// These may have changed in vsync_handler
-    init_row_map();
-	}
-#endif
-
-	last_redraw_point++;
-	count_frame ();
-	if (lof_changed || ! interlace_seen || last_redraw_point >= 2 || long_frame) {
-		last_redraw_point = 0;
-		interlace_seen = 0;
-      
-		if (framecnt == 0)
-			finish_drawing_frame ();
-		
-		/* At this point, we have finished both the hardware and the
-		 * drawing frame. Essentially, we are outside of all loops and
-		 * can do some things which would cause confusion if they were
-		 * done at other times.
-		 */
-		if (savestate_state == STATE_DOSAVE)
-		{
-			custom_prepare_savestate ();
-			savestate_state = STATE_SAVE;
-			pause_sound();
-			save_thumb(SCREENSHOT, screenshot_filename);
-			save_state (savestate_filename, "Description!");
-			resume_sound();
-			gui_set_message("Saved", 50);
-			savestate_state = 0;
-		}
-		else if (savestate_state == STATE_DORESTORE)
-		{
-			pause_sound();
-			savestate_state = STATE_RESTORE;
-			uae_reset ();
-		}
-
-		if (quit_program < 0) {
-			quit_program = -quit_program;
-			set_special (SPCFLAG_BRK);
-#ifdef USE_FAME_CORE
-			m68k_release_timeslice();
-#endif
-			filesys_prepare_reset (); 
 			return;
 		}
 
-		framecnt = fs_framecnt;
+		if (dosprites) {
+			uae_u16 oxor = bplxor;
+			memset (pixdata.apixels, 0, sizeof pixdata);
+			decide_draw_sprites();
+			for (int i = 0; i < dip_for_drawing->nr_sprites; i++) {
+      	struct sprite_entry *e = curr_sprite_entries + dip_for_drawing->first_sprite_entry + i;
+      	draw_sprites_punt[e->has_attached](e);
+			}
+			if (dp_for_drawing->ham_seen) {
+				int todraw_amiga = res_shift_from_window (visible_right_border - visible_left_border);
+				init_ham_decoding ();
+				memset (ham_linebuf + ham_decode_pixel, 0, todraw_amiga * sizeof (uae_u32));
+			}
+		  bplxor = 0;
+		  do_color_changes (pfield_do_fill_line, pfield_do_linetoscr);
+		  bplxor = oxor;
+		}	else {
 
-		if (framecnt == 0)
-			init_drawing_frame ();
+			playfield_start = visible_right_border;
+			playfield_end = visible_right_border;
+			do_color_changes(pfield_do_fill_line, pfield_do_fill_line);
+
+		}
+
+		if (do_double) {
+			memcpy (row_map[follow_ypos], row_map[gfx_ypos], gfxvidinfo.drawbuffer.pixbytes * gfxvidinfo.drawbuffer.outwidth);
+		}
+
 	}
+}
+
+static void center_image (void)
+{
+	int deltaToBorder;
+  deltaToBorder = (gfxvidinfo.drawbuffer.outwidth >> currprefs.gfx_resolution) - 320;
+	  
+	visible_left_border = 73 - (deltaToBorder >> 1);
+	visible_right_border = 393 + (deltaToBorder >> 1);
+  visible_left_border <<= lores_shift;
+  visible_right_border <<= lores_shift;
+
+  linetoscr_x_adjust_pixels	= visible_left_border;
+	linetoscr_x_adjust_pixbytes = linetoscr_x_adjust_pixels * gfxvidinfo.drawbuffer.pixbytes;
+
+	int max_drawn_amiga_line_tmp = max_drawn_amiga_line;
+	if (max_drawn_amiga_line_tmp > gfxvidinfo.drawbuffer.outheight)
+		max_drawn_amiga_line_tmp = gfxvidinfo.drawbuffer.outheight;
+	max_drawn_amiga_line_tmp >>= linedbl;
+
+	thisframe_y_adjust = minfirstline + currprefs.pandora_vertical_offset;
+
+	/* Make sure the value makes sense */
+	if (thisframe_y_adjust + max_drawn_amiga_line_tmp > maxvpos + maxvpos / 2)
+		thisframe_y_adjust = maxvpos + maxvpos / 2 - max_drawn_amiga_line_tmp;
+	if (thisframe_y_adjust < 0)
+		thisframe_y_adjust = 0;
+
+  thisframe_y_adjust_real = thisframe_y_adjust << linedbl;
+	max_ypos_thisframe = (maxvpos_display - minfirstline + 1) << linedbl;
+}
+
+static void init_drawing_frame (void)
+{
+	lores_reset();
+
+  init_hardware_for_drawing_frame ();
+
+  linestate_first_undecided = 0;
+  nextline_as_previous = false;
+
+  center_image ();
+
+  drawing_color_matches = -1;
+}
+
+static void draw_status_line (int line, int statusy)
+{
+  uae_u8 *buf;
+
+  xlinebuffer = row_map[line];
+  buf = xlinebuffer;
+  draw_status_line_single (buf, statusy, gfxvidinfo.drawbuffer.outwidth);
+}
+
+static void partial_draw_frame(void)
+{
+	if (framecnt == 0) {
+    if(!screenlocked) {
+    	if(!lockscr())
+        return;
+      screenlocked = true;
+    }
+  
+  	struct vidbuffer *vb = &gfxvidinfo.drawbuffer;
+  	for (; next_line_to_render < max_ypos_thisframe; ++next_line_to_render) {
+		  int i1 = next_line_to_render + min_ypos_for_screen;
+  		int line = next_line_to_render + thisframe_y_adjust_real;
+		  int whereline = amiga2aspect_line_map[i1];
+		  int wherenext = amiga2aspect_line_map[i1 + 1];
+
+			/* Not the newest line: color changes at the beginning of the next one
+			   are still added to it. */
+	    if (whereline >= vb->outheight || line >= __atomic_load_n (&linestate_first_undecided, __ATOMIC_ACQUIRE) - 1)
+  			break;
+	    if (whereline < 0)
+		    continue;
+
+  		pfield_draw_line (line, whereline, wherenext);
+  	}
+  }
+}
+
+void halt_draw_frame(void)
+{
+  if(screenlocked) {
+    unlockscr();
+    screenlocked = false;
+  }
+}
+
+static void finish_drawing_frame (void)
+{
+	int i;
+	struct vidbuffer *vb = &gfxvidinfo.drawbuffer;
+
+  if(!screenlocked) {
+  	if(!lockscr())
+      return;
+    screenlocked = true;
+  }
+
+	for (i = next_line_to_render; i < max_ypos_thisframe; i++) {
+    int i1 = i + min_ypos_for_screen;
+		int line = i + thisframe_y_adjust_real;
+    int whereline = amiga2aspect_line_map[i1];
+    int wherenext = amiga2aspect_line_map[i1 + 1];
+
+    if (whereline >= vb->outheight || line >= linestate_first_undecided)
+			break;
+    if (whereline < 0)
+      continue;
+
+		pfield_draw_line (line, whereline, wherenext);
+	}
+  
+#ifdef __vita__ /* two buffers */
+	/* The frontend uses two buffers in turn. No old lines below a short frame. */
+	for (int y = amiga2aspect_line_map[i + min_ypos_for_screen]; y >= 0 && y < vb->outheight; y++)
+		memset (row_map[y], 0, vb->outwidth * vb->pixbytes);
+#endif
+#ifdef __vita__
+	if (this_picture.bottom > this_picture.top) vita_picture = this_picture;
+	this_picture.left = this_picture.top = 1 << 16;
+	this_picture.right = this_picture.bottom = 0;
+#endif
+	if (currprefs.leds_on_screen) {
+		for (i = 0; i < TD_TOTAL_HEIGHT; i++) {
+			int line = gfxvidinfo.drawbuffer.outheight - TD_TOTAL_HEIGHT + i;
+			draw_status_line (line, i);
+		}
+	}
+
+	if (currprefs.cs_cd32fmv) {
+		if (cd32_fmv_active) {
+			cd32_fmv_genlock(vb, &gfxvidinfo.drawbuffer);
+    }
+  }
+
+	do_flush_screen ();
+  next_line_to_render = 0;
+  screenlocked = false;
+}
+
+void check_prefs_picasso(void)
+{
+#ifdef PICASSO96
+	if (picasso_on)
+		picasso_refresh ();
+
+  if (picasso_requested_on == picasso_on && !picasso_requested_forced_on)
+  	return;
+
+	picasso_requested_forced_on = false;
+  picasso_on = picasso_requested_on;
+
+  if (!picasso_on)
+  	clear_inhibit_frame (IHF_PICASSO);
+  else
+    set_inhibit_frame (IHF_PICASSO);
+
+  gfx_set_picasso_state (picasso_on);
+  picasso_enablescreen (picasso_requested_on);
+
+  notice_new_xcolors ();
+  count_frame ();
+#endif
+}
+
+bool vsync_handle_check (void)
+{
+  int changed = check_prefs_changed_gfx ();
+  if (changed) {
+    reset_drawing ();
+    notice_new_xcolors ();
+  }
+	device_check_config();
+	return changed != 0;
+}
+
+void vsync_handle_redraw (void)
+{
+	if (framecnt == 0) {
+    if(render_tid) {
+      write_comm_pipe_u32 (render_pipe, RENDER_SIGNAL_FRAME_DONE, 1);
+#ifdef __vita__
+      extern uae_u32 vita_render_wait_us;
+      const uae_u32 t = read_processor_time ();
+      uae_sem_wait (&render_sem);
+      vita_render_wait_us += read_processor_time () - t;
+#else
+      uae_sem_wait (&render_sem);
+#endif
+    }
+  }
+
+	if (quit_program < 0) {
+    if(render_tid) {
+      write_comm_pipe_u32 (render_pipe, RENDER_SIGNAL_QUIT, 1);
+      while(render_tid != 0) {
+        sleep_millis(10);
+      }
+      destroy_comm_pipe(render_pipe);
+      xfree(render_pipe);
+      render_pipe = 0;
+      uae_sem_destroy(&render_sem);
+      render_sem = 0;
+    }
+
+		quit_program = -quit_program;
+    set_inhibit_frame (IHF_QUIT_PROGRAM);
+		set_special(SPCFLAG_BRK | SPCFLAG_MODE_CHANGE);
+		return;
+	}
+
+	count_frame ();
+
+	if (framecnt == 0)
+		init_drawing_frame ();
+
+	gui_flicker_led (-1, 0, 0);
 }
 
 void hsync_record_line_state (int lineno)
@@ -2785,44 +2371,134 @@ void hsync_record_line_state (int lineno)
   if (framecnt != 0)
   	return;
 
-  linestate_first_undecided = lineno + 1;
+  /* The render thread may take the lines before this one from now on. */
+  __atomic_store_n (&linestate_first_undecided, lineno + 1, __ATOMIC_RELEASE);
+
+  if(render_tid && linestate_first_undecided > 3 ) {
+    if (currprefs.gfx_vresolution) {
+      if (!(linestate_first_undecided & 0x3e))
+        write_comm_pipe_u32(render_pipe, RENDER_SIGNAL_PARTIAL, 1);
+    } else if(!(linestate_first_undecided & 0x1f))
+      write_comm_pipe_u32 (render_pipe, RENDER_SIGNAL_PARTIAL, 1);
+  }
+}
+
+bool notice_interlace_seen (bool lace)
+{
+	bool changed = false;
+	// non-lace to lace switch (non-lace active at least one frame)?
+	if (lace) {
+		if (interlace_seen == 0) {
+			changed = true;
+		}
+		interlace_seen = currprefs.gfx_vresolution ? 1 : -1;
+	} else {
+		if (interlace_seen) {
+			changed = true;
+		}
+		interlace_seen = 0;
+	}
+	return changed;
 }
 
 void reset_drawing (void)
 {
-    max_diwstop = 0;
+  lores_reset ();
 
-    linestate_first_undecided = 0;
-    
-    xlinebuffer = gfx_mem;
+  linestate_first_undecided = 0;
+  nextline_as_previous = false;
+  
+  init_aspect_maps ();
 
-    init_aspect_maps ();
+  init_row_map();
 
-    init_row_map();
+  memset(spixels, 0, sizeof spixels);
+  memset(&spixstate, 0, sizeof spixstate);
 
-    last_redraw_point = 0;
-
-    uae4all_memclr(spixels, sizeof spixels);
-    uae4all_memclr(&spixstate, sizeof spixstate);
-
-    reset_auto_crop();
-    init_drawing_frame ();
+  init_drawing_frame ();
+	pfield_set_linetoscr();
 }
 
-void drawing_init ()
+static void gen_direct_drawing_table(void)
 {
-    native2amiga_line_map = 0;
-    amiga2aspect_line_map = 0;
-    reset_auto_crop();
-    gen_pfield_tables();
+	// BYPASS color table
+	for (int i = 0; i < 256; i++) {
+		uae_u32 v = (i << 16) | (i << 8) | i;
+		direct_colors_for_drawing.acolors[i] = CONVERT_RGB(v);
+	}
 }
 
-
-void moveVertical(int value)
+static int render_thread (void *unused)
 {
-	moveY += value;
-	if(moveY<-40)
-		moveY=-40;
-	else if(moveY>80)
-		moveY=80;
+  for(;;) {
+    uae_u32 signal = read_comm_pipe_u32_blocking(render_pipe);
+    switch(signal) {
+      case RENDER_SIGNAL_PARTIAL:
+        partial_draw_frame();
+        break;
+
+      case RENDER_SIGNAL_FRAME_DONE:
+        finish_drawing_frame();
+        uae_sem_post (&render_sem);
+        break;
+
+      case RENDER_SIGNAL_QUIT:
+        render_tid = 0;
+        return 0;
+    }
+  }
+}
+
+#ifdef __vita__ /* two buffers */
+/* Where the core draws. The frontend may exchange it between two frames, see
+   show_screen(). */
+uae_u8 *vita_screen (void)
+{
+  return prSDLScreen ? prSDLScreen->pixels : (uae_u8 *)Retro_Screen;
+}
+
+void vita_set_screen (uae_u8 *pixels)
+{
+  prSDLScreen->pixels = pixels;
+}
+#endif
+
+void drawing_init (void)
+{
+
+#if defined(__LIBRETRO__)
+    prSDLScreen = (SDL_Surface*)malloc( sizeof(*prSDLScreen) );
+    prSDLScreen->w = retrow;
+    prSDLScreen->h = retroh;
+    prSDLScreen->pitch = retrow*2;
+    prSDLScreen->pixels =(unsigned char*)Retro_Screen;
+#endif
+
+  gen_pfield_tables();
+
+	gen_direct_drawing_table();
+
+  if(render_pipe == 0) {
+    render_pipe = xmalloc (smp_comm_pipe, 1);
+    init_comm_pipe(render_pipe, 20, 1);
+  }
+  if(render_sem == 0) {
+    uae_sem_init (&render_sem, 0, 0);
+  }
+  if(render_tid == 0 && render_pipe != 0 && render_sem != 0) {
+    uae_start_thread(_T("render"), render_thread, NULL, &render_tid);
+  }
+
+#ifdef PICASSO96
+  if (!isrestore ()) {
+    picasso_on = 0;
+    picasso_requested_on = 0;
+    gfx_set_picasso_state (0);
+  }
+#endif
+  xlinebuffer = gfxvidinfo.drawbuffer.bufmem;
+
+  inhibit_frame = 0;
+
+  reset_drawing ();
 }

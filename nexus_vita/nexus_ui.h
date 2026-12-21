@@ -1,0 +1,65 @@
+#ifndef NEXUS_UI_H
+#define NEXUS_UI_H
+
+#include <stdint.h>
+#include "nexus_library.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum NexusPsBtn {
+    NEXUS_PS_CROSS = 0,
+    NEXUS_PS_CIRCLE,
+    NEXUS_PS_SQUARE,
+    NEXUS_PS_TRIANGLE,
+    NEXUS_PS_L,
+    NEXUS_PS_R,
+    NEXUS_PS_SELECT,
+    NEXUS_PS_START,
+    NEXUS_PS_DPAD
+};
+
+enum NexusUiAction {
+    NEXUS_ACT_NONE = 0,
+    NEXUS_ACT_LAUNCH_GAME,
+    NEXUS_ACT_QUIT_LIVEAREA
+};
+
+enum NexusPauseAction {
+    NEXUS_PAUSE_NONE = 0,
+    NEXUS_PAUSE_RESUME,
+    NEXUS_PAUSE_SAVE_SLOT,
+    NEXUS_PAUSE_LOAD_SLOT,
+    NEXUS_PAUSE_SWAP_DF0,
+    NEXUS_PAUSE_SWAP_DF1,
+    NEXUS_PAUSE_CAPTURE_COVER,
+    NEXUS_PAUSE_VKBD,
+    NEXUS_PAUSE_RESET,
+    NEXUS_PAUSE_EXIT_MENU,
+    NEXUS_PAUSE_QUIT_VITA
+};
+
+float nexus_draw_ps_btn(void *pgf_font, float x, float y, int btn_type, float scale);
+float nexus_draw_ps_hint(void *pgf_font, float x, float y, int btn_type, const char *label, uint32_t text_col, float text_scale);
+void nexus_draw_boing_ball_3d(void *tex_ptr, float cx, float cy, float radius, float rot_x, float rot_y);
+
+void nexus_ui_set_font(void *pgf_font);
+void nexus_ui_init(void *pgf_font);
+void nexus_ui_shutdown(void);
+void nexus_ui_reset_state(void);
+int nexus_ui_run_frame(uint32_t newly_pressed, uint32_t held, int lx, int ly, int touch_down, int touch_click, int tx, int ty, uint32_t now_ms, int *out_game_idx);
+void nexus_ui_draw(uint32_t now_ms);
+void nexus_ui_toast(const char *msg, uint32_t duration_ms);
+
+void nexus_ui_pause_open(const NexusLaunchContext *ctx);
+int nexus_ui_pause_update(uint32_t newly_pressed, uint32_t held, int touch_click, int tx, int ty, int *out_slot, const char **out_disk_path, int *out_turbo);
+void nexus_ui_pause_draw(const NexusLaunchContext *ctx, int turbo_on, uint32_t now_ms);
+void nexus_ui_pause_set_status(const char *msg);
+int nexus_ui_slot_exists(const NexusLaunchContext *ctx, int slot);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -6,6 +6,9 @@
   * Copyright 1996 Bernd Schmidt
   */
 
+#ifndef UAE_EXECLIB_H
+#define UAE_EXECLIB_H
+
 #define CMD_INVALID 0
 #define CMD_RESET   1
 #define CMD_READ    2
@@ -17,6 +20,11 @@
 #define CMD_FLUSH   8
 #define CMD_NONSTD  9
 
+#define TD_READ64   24
+#define TD_WRITE64  25
+#define TD_SEEK64   26
+#define TD_FORMAT64 27
+
 #define NT_TASK     1
 #define NT_DEVICE   3
 #define NT_MSGPORT  4
@@ -26,6 +34,8 @@
 #define NT_RESOURCE 8
 #define NT_LIBRARY  9
 #define NT_SIGNALSEM 15
+
+#define SIZEOF_LIBRARY 34
 
 #ifndef MEMF_PUBLIC /* protection for AmigaDOS */
 #define MEMF_PUBLIC 1
@@ -38,3 +48,5 @@
 #define MEMF_REVERSE (1<<18)
 #define MEMF_TOTAL (1<<19)
 #endif
+
+#endif /* UAE_EXECLIB_H */

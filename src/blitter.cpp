@@ -4,52 +4,33 @@
   * Custom chip emulation
   *
   * (c) 1995 Bernd Schmidt, Alessandro Bissacco
+  * (c) 2002 - 2005 Toni Wilen
   */
-
-
-//#define USE_BLITTER_EXTRA_INLINE
-#define STOP_WHEN_NASTY
 
 #include "sysconfig.h"
 #include "sysdeps.h"
 
-#include "config.h"
-#include "uae.h"
 #include "options.h"
-#include "debug_uae4all.h"
-#include "events.h"
-#include "memory-uae.h"
+#include "uae.h"
+#include "memory.h"
 #include "custom.h"
-#include "m68k/m68k_intrf.h"
+#include "newcpu.h"
+#include "savestate.h"
 #include "blitter.h"
 #include "blit.h"
 
-#ifdef USE_BLITTER_EXTRA_INLINE
-#define _INLINE_ __inline__
-#else
-#define _INLINE_ 
-#endif
-
-#ifdef STOP_WHEN_NASTY
-static __inline__ void setnasty(void)
-{
-#ifdef USE_FAME_CORE
-	m68k_release_timeslice();
-#endif
-	set_special (SPCFLAG_BLTNASTY);
-}
-#else
-#define setnasty() set_special (SPCFLAG_BLTNASTY)
-#endif
+static int immediate_blits;
 
 uae_u16 bltcon0, bltcon1;
 uae_u32 bltapt, bltbpt, bltcpt, bltdpt;
-uae_u32 preva = 0, prevb = 0;
 
-int blinea_shift, blitsign;
+static int original_ch;
+
+static int blinea_shift;
 static uae_u16 blinea, blineb;
 static int blitline, blitfc, blitfill, blitife, blitsing, blitdesc;
-static int blitonedot;
+static int blitline_started;
+static int blitonedot, blitsign;
 static int blit_ch;
 
 struct bltinfo blt_info;
@@ -58,28 +39,18 @@ static uae_u8 blit_filltable[256][4][2];
 uae_u32 blit_masktable[BLITTER_MAX_WORDS];
 enum blitter_states bltstate;
 
-static long int blit_cyclecounter;
-// blitter_slowdown used to cause gfx glitches in Shadow of the Beast but works now
+static int blit_cyclecounter;
 static int blit_slowdown;
 
-static long blit_firstline_cycles;
-static long blit_first_cycle;
+static uae_s32 blit_firstline_cycles;
+static uae_s32 blit_first_cycle;
 static int blit_last_cycle, blit_dmacount, blit_dmacount2;
 static int blit_nod;
-static const uae_u8 *blit_diag;
+static const int *blit_diag;
+static int blit_faulty;
 static int ddat1use;
 
-// New vars for blitter mode "partial"
-int blitter_in_partial_mode = 0;        // Flag for new mode active
-static int blit_total_required_cycles;  // Estimated number of cycles of entire blitter op
-static int blit_cycles_per_op;          // Number of cycles per blitter op
-static int blit_cycles_per_vsize;       // Number of cycles per line
-static int blit_vblitsize_done;         // Number of vblitsize-lines are done
-static unsigned long blit_cycle_at_start;
-static unsigned long blit_init_cycles;  // Cycles required for blitter initialisation
-static unsigned long blit_cycle_current;
-static unsigned long blit_cycle_entered_wait;    // At this cycle, blitter entered in wait-state because of disabled DMA
-
+int blit_interrupt;
 
 /*
 Blitter Idle Cycle:
@@ -96,7 +67,7 @@ number of cycles, initial cycle, main cycle
 
 #define DIAGSIZE 10
 
-static const uae_u8 blit_cycle_diagram[][DIAGSIZE] =
+static const int blit_cycle_diagram[][DIAGSIZE] =
 {
 	{ 2, 0,0,	    0,0 },		/* 0   -- */
 	{ 2, 0,0,	    0,4 },		/* 1   -D */
@@ -123,7 +94,7 @@ idle cycle added (still requires free bus cycle)
 
 */
 
-static const uae_u8 blit_cycle_diagram_fill[][DIAGSIZE] =
+static const int blit_cycle_diagram_fill[][DIAGSIZE] =
 {
 	{ 0 },						/* 0 */
 	{ 3, 0,0,0,	    0,4,0 },	/* 1 */
@@ -171,10 +142,52 @@ There is at least one demo that does this..
 */
 
 // 5 = internal "processing cycle"
-static const uae_u8 blit_cycle_diagram_line[] =
+static const int blit_cycle_diagram_line[] =
 {
 	4, 0,3,5,4,	    0,3,5,4
 };
+
+static const int blit_cycle_diagram_finald[] =
+{
+	2, 0,4,	    0,4
+};
+
+static const int blit_cycle_diagram_finalld[] =
+{
+	2, 0,0,	    0,0
+};
+
+static int get_cycle_diagram_type (const int *diag)
+{
+	for (int i = 0; i < 16; i++) {
+		if (diag == &blit_cycle_diagram[i][0])
+			return i;
+		if (diag == &blit_cycle_diagram_fill[i][0])
+			return i + 0x40;
+	}
+	if (diag == blit_cycle_diagram_line)
+		return 0x80;
+	if (diag == blit_cycle_diagram_finald)
+		return 0x81;
+	if (diag == blit_cycle_diagram_finalld)
+		return 0x82;
+	return 0xff;
+}
+
+static const int *set_cycle_diagram_type (uae_u8 diag)
+{
+	if (diag >= 0x00 && diag <= 0x0f)
+		return &blit_cycle_diagram[diag][0];
+	if (diag >= 0x40 && diag <= 0x4f)
+		return &blit_cycle_diagram_fill[diag][0];
+	if (diag == 0x80)
+		return blit_cycle_diagram_line;
+	if (diag == 0x81)
+		return blit_cycle_diagram_finald;
+	if (diag == 0x82)
+		return blit_cycle_diagram_finalld;
+	return NULL;
+}
 
 void build_blitfilltable (void)
 {
@@ -204,232 +217,283 @@ void build_blitfilltable (void)
 	}
 }
 
-static _INLINE_ void blitter_dofast(void)
+STATIC_INLINE int channel_state (int cycles)
 {
-    int i,j;
-    uaecptr bltadatptr = 0, bltbdatptr = 0, bltcdatptr = 0, bltddatptr = 0;
-    uae_u8 mt = bltcon0 & 0xFF;
-
-    blit_masktable[BLITTER_MAX_WORDS - 1] = blt_info.bltafwm;
-    blit_masktable[BLITTER_MAX_WORDS - blt_info.hblitsize] &= blt_info.bltalwm;
-
-    if (bltcon0 & 0x800) {
-	bltadatptr = bltapt;
-	bltapt += ((blt_info.hblitsize*2) + blt_info.bltamod)*blt_info.vblitsize;
-    }
-    if (bltcon0 & 0x400) {
-	bltbdatptr = bltbpt;
-	bltbpt += ((blt_info.hblitsize*2) + blt_info.bltbmod)*blt_info.vblitsize;
-    }
-    if (bltcon0 & 0x200) {
-	bltcdatptr = bltcpt;
-	bltcpt += ((blt_info.hblitsize*2) + blt_info.bltcmod)*blt_info.vblitsize;
-    }
-    if (bltcon0 & 0x100) {
-	bltddatptr = bltdpt;
-	bltdpt += ((blt_info.hblitsize*2) + blt_info.bltdmod)*blt_info.vblitsize;
-    }
-
-    if (blitfunc_dofast[mt] && !blitfill)
-	(*blitfunc_dofast[mt])(bltadatptr, bltbdatptr, bltcdatptr, bltddatptr, &blt_info);
-    else {
-	uae_u32 blitbhold = blt_info.bltbhold;
-	uaecptr dstp = 0;
-	uae_u32 *blit_masktable_p = blit_masktable + BLITTER_MAX_WORDS - blt_info.hblitsize;
-
-	for (j = blt_info.vblitsize; j--;) {
-	    blitfc = !!(bltcon1 & 0x4);
-	    for (i = blt_info.hblitsize; i--;) {
-		uae_u32 bltadat, blitahold;
-		if (bltadatptr) {
-		    blt_info.bltadat = bltadat = CHIPMEM_WGET_CUSTOM (bltadatptr);
-		    bltadatptr += 2;
-		} else
-		    bltadat = blt_info.bltadat;
-		bltadat &= blit_masktable_p[i];
-		blitahold = (((uae_u32)preva << 16) | bltadat) >> blt_info.blitashift;
-		preva = bltadat;
-
-		if (bltbdatptr) {
-		    uae_u16 bltbdat;
-		    blt_info.bltbdat = bltbdat = CHIPMEM_WGET_CUSTOM (bltbdatptr);
-		    bltbdatptr += 2;
-		    blitbhold = (((uae_u32)prevb << 16) | bltbdat) >> blt_info.blitbshift;
-		    prevb = bltbdat;
-		}
-		if (bltcdatptr) {
-		    blt_info.bltcdat = CHIPMEM_WGET_CUSTOM (bltcdatptr);
-		    bltcdatptr += 2;
-		}
-		if (dstp) 
-		  CHIPMEM_WPUT_CUSTOM (dstp, blt_info.bltddat);
-		blt_info.bltddat = blit_func (blitahold, blitbhold, blt_info.bltcdat, mt);
-		if (blitfill) {
-		    uae_u16 d = blt_info.bltddat;
-		    int ifemode = blitife ? 2 : 0;
-		    int fc1 = blit_filltable[d & 255][ifemode + blitfc][1];
-		    blt_info.bltddat = (blit_filltable[d & 255][ifemode + blitfc][0]
-					+ (blit_filltable[d >> 8][ifemode + fc1][0] << 8));
-		    blitfc = blit_filltable[d >> 8][ifemode + fc1][1];
-		}
-		if (blt_info.bltddat)
-		    blt_info.blitzero = 0;
-		if (bltddatptr) {
-		    dstp = bltddatptr;
-		    bltddatptr += 2;
-		}
-	    }
-	    if (bltadatptr) bltadatptr += blt_info.bltamod;
-	    if (bltbdatptr) bltbdatptr += blt_info.bltbmod;
-	    if (bltcdatptr) bltcdatptr += blt_info.bltcmod;
-	    if (bltddatptr) bltddatptr += blt_info.bltdmod;
-	}
-	if (dstp)
-	  CHIPMEM_WPUT_CUSTOM (dstp, blt_info.bltddat);
-	blt_info.bltbhold = blitbhold;
-    }
-    blit_masktable[BLITTER_MAX_WORDS - 1] = 0xFFFF;
-    blit_masktable[BLITTER_MAX_WORDS - blt_info.hblitsize] = 0xFFFF;
-
-    bltstate = BLT_done;
+	if (cycles < blit_diag[0])
+		return blit_diag[1 + cycles];
+	cycles -= blit_diag[0];
+	cycles %= blit_diag[0];
+	return blit_diag[1 + blit_diag[0] + cycles];
 }
 
-static _INLINE_ void blitter_dofast_desc(void)
+// blitter interrupt is set (and busy bit cleared) when
+// last "main" cycle has been finished, any non-linedraw
+// D-channel blit still needs 2 more cycles before final
+// D is written (idle cycle, final D write)
+//
+// line draw interrupt triggers when last D is written
+// (or cycle where last D write would have been if
+// ONEDOT was active)
+
+static void blitter_interrupt (void)
 {
-    int i,j;
-    uaecptr bltadatptr = 0, bltbdatptr = 0, bltcdatptr = 0, bltddatptr = 0;
-    uae_u8 mt = bltcon0 & 0xFF;
+	if (blit_interrupt)
+		return;
+	blit_interrupt = 1;
+	send_interrupt (6);
+}
 
-    blit_masktable[BLITTER_MAX_WORDS - 1] = blt_info.bltafwm;
-    blit_masktable[BLITTER_MAX_WORDS - blt_info.hblitsize] &= blt_info.bltalwm;
+static void blitter_done (void)
+{
+	ddat1use = 0;
+	bltstate = BLT_done;
+	blitter_interrupt ();
+	blitter_done_notify ();
+  event_remevent(ev_blitter);
+	unset_special (SPCFLAG_BLTNASTY);
+}
 
-    if (bltcon0 & 0x800) {
-	bltadatptr = bltapt;
-	bltapt -= ((blt_info.hblitsize*2) + blt_info.bltamod)*blt_info.vblitsize;
-    }
-    if (bltcon0 & 0x400) {
-	bltbdatptr = bltbpt;
-	bltbpt -= ((blt_info.hblitsize*2) + blt_info.bltbmod)*blt_info.vblitsize;
-    }
-    if (bltcon0 & 0x200) {
-	bltcdatptr = bltcpt;
-	bltcpt -= ((blt_info.hblitsize*2) + blt_info.bltcmod)*blt_info.vblitsize;
-    }
-    if (bltcon0 & 0x100) {
-	bltddatptr = bltdpt;
-	bltdpt -= ((blt_info.hblitsize*2) + blt_info.bltdmod)*blt_info.vblitsize;
-    }
-    if (blitfunc_dofast_desc[mt] && !blitfill)
+STATIC_INLINE void chipmem_agnus_wput2 (uaecptr addr, uae_u32 w)
+{
+	chipmem_wput_indirect (addr, w);
+}
+
+static void blitter_dofast(void)
+{
+  int i,j;
+  uae_u8 *bltadatptr = 0, *bltbdatptr = 0, *bltcdatptr = 0;
+  uaecptr bltddatptr = 0;
+  uae_u8 mt = bltcon0 & 0xFF;
+
+  blit_masktable[BLITTER_MAX_WORDS - 1] = blt_info.bltafwm;
+  blit_masktable[BLITTER_MAX_WORDS - blt_info.hblitsize] &= blt_info.bltalwm;
+
+  if (bltcon0 & 0x800) {
+	  bltadatptr = &chipmem_bank.baseaddr[bltapt & chipmem_full_mask];
+	  bltapt += (blt_info.hblitsize * 2 + blt_info.bltamod) * blt_info.vblitsize;
+  }
+  if (bltcon0 & 0x400) {
+	  bltbdatptr = &chipmem_bank.baseaddr[bltbpt & chipmem_full_mask];
+	  bltbpt += (blt_info.hblitsize * 2 + blt_info.bltbmod) * blt_info.vblitsize;
+  }
+  if (bltcon0 & 0x200) {
+	  bltcdatptr = &chipmem_bank.baseaddr[bltcpt & chipmem_full_mask];
+	  bltcpt += (blt_info.hblitsize * 2 + blt_info.bltcmod) * blt_info.vblitsize;
+  }
+  if (bltcon0 & 0x100) {
+    bltddatptr = bltdpt;
+    bltdpt += (blt_info.hblitsize * 2 + blt_info.bltdmod) * blt_info.vblitsize;
+  }
+
+  if (blitfunc_dofast[mt] && !blitfill) {
+  	(*blitfunc_dofast[mt])(bltadatptr, bltbdatptr, bltcdatptr, bltddatptr, &blt_info);
+	} else {
+	  uae_u32 blitbhold = blt_info.bltbhold;
+	  uaecptr dstp = 0;
+	  uae_u32 *blit_masktable_p = blit_masktable + BLITTER_MAX_WORDS - blt_info.hblitsize;
+
+  	for (j = blt_info.vblitsize; j--;) {
+	    blitfc = !!(bltcon1 & 0x4);
+	    for (i = blt_info.hblitsize; i--;) {
+		    uae_u32 bltadat, blitahold;
+		    if (bltadatptr) {
+		      blt_info.bltadat = bltadat = do_get_mem_word ((uae_u16 *)bltadatptr);
+		      bltadatptr += 2;
+    		} else
+  		    bltadat = blt_info.bltadat;
+		    bltadat &= blit_masktable_p[i];
+				blitahold = (((uae_u32)blt_info.bltaold << 16) | bltadat) >> blt_info.blitashift;
+				blt_info.bltaold = bltadat;
+
+    		if (bltbdatptr) {
+		      uae_u16 bltbdat;
+		      blt_info.bltbdat = bltbdat = do_get_mem_word ((uae_u16 *)bltbdatptr);
+		      bltbdatptr += 2;
+					blitbhold = (((uae_u32)blt_info.bltbold << 16) | bltbdat) >> blt_info.blitbshift;
+					blt_info.bltbold = bltbdat;
+		    }
+    		if (bltcdatptr) {
+		      blt_info.bltcdat = do_get_mem_word ((uae_u16 *)bltcdatptr);
+		      bltcdatptr += 2;
+    		}
+    		if (dstp) 
+    		  chipmem_agnus_wput2 (dstp, blt_info.bltddat);
+    		blt_info.bltddat = blit_func (blitahold, blitbhold, blt_info.bltcdat, mt);
+    		if (blitfill) {
+		      uae_u16 d = blt_info.bltddat;
+		      int ifemode = blitife ? 2 : 0;
+		      int fc1 = blit_filltable[d & 255][ifemode + blitfc][1];
+		      blt_info.bltddat = (blit_filltable[d & 255][ifemode + blitfc][0]
+					  + (blit_filltable[d >> 8][ifemode + fc1][0] << 8));
+		      blitfc = blit_filltable[d >> 8][ifemode + fc1][1];
+    		}
+    		if (blt_info.bltddat)
+  		    blt_info.blitzero = 0;
+    		if (bltddatptr) {
+  		    dstp = bltddatptr;
+  		    bltddatptr += 2;
+    		}
+	    }
+	    if (bltadatptr) 
+        bltadatptr += blt_info.bltamod;
+      if (bltbdatptr) 
+        bltbdatptr += blt_info.bltbmod;
+	    if (bltcdatptr) 
+        bltcdatptr += blt_info.bltcmod;
+      if (bltddatptr) 
+        bltddatptr += blt_info.bltdmod;
+	  }
+	  if (dstp)
+	    chipmem_agnus_wput2 (dstp, blt_info.bltddat);
+	  blt_info.bltbhold = blitbhold;
+  }
+  blit_masktable[BLITTER_MAX_WORDS - 1] = 0xFFFF;
+  blit_masktable[BLITTER_MAX_WORDS - blt_info.hblitsize] = 0xFFFF;
+
+  bltstate = BLT_done;
+}
+
+static void blitter_dofast_desc(void)
+{
+  int i,j;
+  uae_u8 *bltadatptr = 0, *bltbdatptr = 0, *bltcdatptr = 0;
+  uaecptr bltddatptr = 0;
+  uae_u8 mt = bltcon0 & 0xFF;
+
+  blit_masktable[BLITTER_MAX_WORDS - 1] = blt_info.bltafwm;
+  blit_masktable[BLITTER_MAX_WORDS - blt_info.hblitsize] &= blt_info.bltalwm;
+
+  if (bltcon0 & 0x800) {
+	  bltadatptr = &chipmem_bank.baseaddr[bltapt & chipmem_full_mask];
+	  bltapt -= (blt_info.hblitsize * 2 + blt_info.bltamod) * blt_info.vblitsize;
+  }
+  if (bltcon0 & 0x400) {
+	  bltbdatptr = &chipmem_bank.baseaddr[bltbpt & chipmem_full_mask];
+	  bltbpt -= (blt_info.hblitsize * 2 + blt_info.bltbmod) * blt_info.vblitsize;
+  }
+  if (bltcon0 & 0x200) {
+	  bltcdatptr = &chipmem_bank.baseaddr[bltcpt & chipmem_full_mask];
+	  bltcpt -= (blt_info.hblitsize * 2 + blt_info.bltcmod) * blt_info.vblitsize;
+  }
+  if (bltcon0 & 0x100) {
+    bltddatptr = bltdpt;
+    bltdpt -= (blt_info.hblitsize * 2 + blt_info.bltdmod) * blt_info.vblitsize;
+  }
+  if (blitfunc_dofast_desc[mt] && !blitfill) {
 		(*blitfunc_dofast_desc[mt])(bltadatptr, bltbdatptr, bltcdatptr, bltddatptr, &blt_info);
-    else {
-	uae_u32 blitbhold = blt_info.bltbhold;
-	uaecptr dstp = 0;
-	uae_u32 *blit_masktable_p = blit_masktable + BLITTER_MAX_WORDS - blt_info.hblitsize;
+	} else {
+	  uae_u32 blitbhold = blt_info.bltbhold;
+	  uaecptr dstp = 0;
+	  uae_u32 *blit_masktable_p = blit_masktable + BLITTER_MAX_WORDS - blt_info.hblitsize;
 
-	for (j = blt_info.vblitsize; j--;) {
+	  for (j = blt_info.vblitsize; j--;) {
 			blitfc = !!(bltcon1 & 0x4);
 	    for (i = blt_info.hblitsize; i--;) {
 				uae_u32 bltadat, blitahold;
 				if (bltadatptr) {
-		    blt_info.bltadat = bltadat = CHIPMEM_WGET_CUSTOM (bltadatptr);
+		      bltadat = blt_info.bltadat = do_get_mem_word ((uae_u16 *)bltadatptr);
 					bltadatptr -= 2;
 				} else
 					bltadat = blt_info.bltadat;
 				bltadat &= blit_masktable_p[i];
-				blitahold = (((uae_u32)bltadat << 16) | preva) >> blt_info.blitdownashift;
-				preva = bltadat;
+				blitahold = (((uae_u32)bltadat << 16) | blt_info.bltaold) >> blt_info.blitdownashift;
+				blt_info.bltaold = bltadat;
 
 				if (bltbdatptr) {
-		    uae_u16 bltbdat;
-		    blt_info.bltbdat = bltbdat = CHIPMEM_WGET_CUSTOM (bltbdatptr);
-					bltbdatptr -= 2;
-					blitbhold = (((uae_u32)bltbdat << 16) | prevb) >> blt_info.blitdownbshift;
-					prevb = bltbdat;
-				}
+		      uae_u16 bltbdat;
+		      blt_info.bltbdat = bltbdat = do_get_mem_word ((uae_u16 *)bltbdatptr);
+					  bltbdatptr -= 2;
+					blitbhold = (((uae_u32)bltbdat << 16) | blt_info.bltbold) >> blt_info.blitdownbshift;
+					blt_info.bltbold = bltbdat;
+				  }
 
-				if (bltcdatptr) {
-		    blt_info.bltcdat = blt_info.bltbdat = CHIPMEM_WGET_CUSTOM (bltcdatptr);
-					bltcdatptr -= 2;
-				}
-				if (dstp)
-		  CHIPMEM_WPUT_CUSTOM (dstp, blt_info.bltddat);
-		blt_info.bltddat = blit_func (blitahold, blitbhold, blt_info.bltcdat, mt);
-		if (blitfill) {
-		    uae_u16 d = blt_info.bltddat;
-		    int ifemode = blitife ? 2 : 0;
-		    int fc1 = blit_filltable[d & 255][ifemode + blitfc][1];
-		    blt_info.bltddat = (blit_filltable[d & 255][ifemode + blitfc][0]
-					+ (blit_filltable[d >> 8][ifemode + fc1][0] << 8));
-		    blitfc = blit_filltable[d >> 8][ifemode + fc1][1];
-		}
-		if (blt_info.bltddat)
-		    blt_info.blitzero = 0;
-		if (bltddatptr) {
-		    dstp = bltddatptr;
-		    bltddatptr -= 2;
-		}
+				  if (bltcdatptr) {
+    		    blt_info.bltcdat = blt_info.bltbdat = do_get_mem_word ((uae_u16 *)bltcdatptr);
+  					bltcdatptr -= 2;
+  				}
+  				if (dstp)
+      		  chipmem_agnus_wput2 (dstp, blt_info.bltddat);
+      		blt_info.bltddat = blit_func (blitahold, blitbhold, blt_info.bltcdat, mt);
+      		if (blitfill) {
+    		    uae_u16 d = blt_info.bltddat;
+		        int ifemode = blitife ? 2 : 0;
+		        int fc1 = blit_filltable[d & 255][ifemode + blitfc][1];
+		        blt_info.bltddat = (blit_filltable[d & 255][ifemode + blitfc][0]
+					    + (blit_filltable[d >> 8][ifemode + fc1][0] << 8));
+		        blitfc = blit_filltable[d >> 8][ifemode + fc1][1];
+      		}
+      		if (blt_info.bltddat)
+    		    blt_info.blitzero = 0;
+      		if (bltddatptr) {
+    		    dstp = bltddatptr;
+  		    bltddatptr -= 2;
+    		}
 	    }
-	    if (bltadatptr) bltadatptr -= blt_info.bltamod;
-	    if (bltbdatptr) bltbdatptr -= blt_info.bltbmod;
-	    if (bltcdatptr) bltcdatptr -= blt_info.bltcmod;
-	    if (bltddatptr) bltddatptr -= blt_info.bltdmod;
-	}
-	if (dstp)
-	  CHIPMEM_WPUT_CUSTOM (dstp, blt_info.bltddat);
+	    if (bltadatptr) 
+        bltadatptr -= blt_info.bltamod;
+	    if (bltbdatptr) 
+        bltbdatptr -= blt_info.bltbmod;
+      if (bltcdatptr) 
+        bltcdatptr -= blt_info.bltcmod;
+	    if (bltddatptr) 
+        bltddatptr -= blt_info.bltdmod;
+	  }
+	  if (dstp)
+	    chipmem_agnus_wput2 (dstp, blt_info.bltddat);
 		blt_info.bltbhold = blitbhold;
 	}
-    blit_masktable[BLITTER_MAX_WORDS - 1] = 0xFFFF;
-    blit_masktable[BLITTER_MAX_WORDS - blt_info.hblitsize] = 0xFFFF;
+  blit_masktable[BLITTER_MAX_WORDS - 1] = 0xFFFF;
+  blit_masktable[BLITTER_MAX_WORDS - blt_info.hblitsize] = 0xFFFF;
 
-    bltstate = BLT_done;
+  bltstate = BLT_done;
 }
 
-static __inline__ void blitter_read(void)
+STATIC_INLINE void blitter_read(void)
 {
 	if (bltcon0 & 0x200) {
-      blt_info.bltcdat = CHIPMEM_WGET_CUSTOM(bltcpt);
+    blt_info.bltcdat = chipmem_wget_indirect(bltcpt);
 	}
 }
 
-static __inline__ void blitter_write(void)
+STATIC_INLINE void blitter_write(void)
 {
 	if (blt_info.bltddat)
 		blt_info.blitzero = 0;
 	/* D-channel state has no effect on linedraw, but C must be enabled or nothing is drawn! */
 	if (bltcon0 & 0x200) {
-      CHIPMEM_WPUT_CUSTOM(bltdpt, blt_info.bltddat);
+    chipmem_wput_indirect (bltdpt, blt_info.bltddat);
 	}
 }
 
-static __inline__ void blitter_line_incx(void)
+STATIC_INLINE void blitter_line_incx(void)
 {
-    if (++blinea_shift == 16) {
-	blinea_shift = 0;
-	bltcpt += 2;
-    }
+  if (++blinea_shift == 16) {
+  	blinea_shift = 0;
+  	bltcpt += 2;
+  }
 }
 
-static __inline__ void blitter_line_decx(void)
+STATIC_INLINE void blitter_line_decx(void)
 {
-    if (blinea_shift-- == 0) {
-	blinea_shift = 15;
-	bltcpt -= 2;
-    }
+  if (blinea_shift-- == 0) {
+	  blinea_shift = 15;
+	  bltcpt -= 2;
+  }
 }
 
-static __inline__ void blitter_line_decy(void)
+STATIC_INLINE void blitter_line_decy(void)
 {
-    bltcpt -= blt_info.bltcmod;
-    blitonedot = 0;
+  bltcpt -= blt_info.bltcmod;
+  blitonedot = 0;
 }
 
-static __inline__ void blitter_line_incy(void)
+STATIC_INLINE void blitter_line_incy(void)
 {
-    bltcpt += blt_info.bltcmod;
-    blitonedot = 0;
+  bltcpt += blt_info.bltcmod;
+  blitonedot = 0;
 }
 
-static _INLINE_ int blitter_line(void)
+static int blitter_line(void)
 {
 	uae_u16 blitahold = (blinea & blt_info.bltafwm) >> blinea_shift;
 
@@ -474,26 +538,16 @@ static _INLINE_ int blitter_line(void)
 	return blitlinepixel;
 }
 
-static __inline__ void blitter_nxline(void)
+STATIC_INLINE void blitter_nxline(void)
 {
 	blineb = (blineb << 1) | (blineb >> 15);
 	blt_info.vblitsize--;
 }
 
-static __inline__ void blitter_done ()
+static void actually_do_blit(void)
 {
-	ddat1use = 0;
-	bltstate = BLT_done;
-	INTREQ(0x8040);
-	blitter_done_notify ();
-	eventtab[ev_blitter].active = 0;
-	unset_special (SPCFLAG_BLTNASTY);
-}
-
-static _INLINE_ void actually_do_blit(void)
-{
-    if (blitline) {
-	do {
+  if (blitline) {
+  	do {
 			blitter_read ();
 			if (ddat1use)
 				bltdpt = bltcpt;
@@ -505,8 +559,8 @@ static _INLINE_ void actually_do_blit(void)
 			if (blt_info.vblitsize == 0)
 				bltstate = BLT_done;
 		} while (bltstate != BLT_done);
-		if(!blitter_in_partial_mode)
-		  bltdpt = bltcpt;
+	  bltdpt = bltcpt;
+		last_custom_value1 = blt_info.bltcdat;
 	} else {
 		if (blitdesc)
 			blitter_dofast_desc ();
@@ -516,10 +570,14 @@ static _INLINE_ void actually_do_blit(void)
 	}
 }
 
-static __inline__ void blitter_doit(void)
+static void blitter_doit (void)
 {
-  actually_do_blit ();
-  blitter_done();
+	if (blt_info.vblitsize == 0 || (blitline && blt_info.hblitsize != 2)) {
+		blitter_done ();
+		return;
+	}
+	actually_do_blit ();
+	blitter_done ();
 }
 
 void blitter_handler(void)
@@ -527,37 +585,46 @@ void blitter_handler(void)
 	static int blitter_stuck;
 
 	if (!dmaen (DMA_BLITTER)) {
-	eventtab[ev_blitter].active = 1;
-	eventtab[ev_blitter].oldcycles = get_cycles ();
-	eventtab[ev_blitter].evtime = 10 * CYCLE_UNIT + get_cycles (); /* wait a little */
+	  event_newevent (ev_blitter, 10);
 		blitter_stuck++;
-		if (blitter_stuck < 20000 || !currprefs.immediate_blits)
+		if (blitter_stuck < 20000 || !immediate_blits)
 			return; /* gotta come back later. */
 		/* "free" blitter in immediate mode if it has been "stuck" ~3 frames
 		* fixes some JIT game incompatibilities
 		*/
 	}
 	blitter_stuck = 0;
-
-  if(blitter_in_partial_mode)
-  {
-    blitter_do_partial(1);
-    return;
-  }
-
-	// blitter_slowdown used to cause gfx glitches in Shadow of the Beast but works now
-	if (!currprefs.immediate_blits && blit_slowdown > 0) {
-	eventtab[ev_blitter].active = 1;
-	eventtab[ev_blitter].oldcycles = get_cycles ();
-	eventtab[ev_blitter].evtime = blit_slowdown * CYCLE_UNIT + get_cycles (); /* wait a little */
+	if (blit_slowdown > 0 && !immediate_blits) {
+	  event_newevent (ev_blitter, blit_slowdown);
 		blit_slowdown = -1;
 		return;
 	}
-
-  blitter_doit();
+	blitter_doit ();
 }
 
-static __inline__ void blit_bltset (int con)
+static void blitter_force_finish (void)
+{
+  uae_u16 odmacon;
+  if (bltstate == BLT_done)
+    return;
+  if (bltstate != BLT_done) {
+	  /* blitter is currently running
+	   * force finish (no blitter state support yet)
+     */
+	  odmacon = dmacon;
+	  dmacon |= DMA_MASTER | DMA_BLITTER;
+	  actually_do_blit ();
+	  blitter_done ();
+	  dmacon = odmacon;
+  }
+}
+
+static bool invstate (void)
+{
+	return bltstate != BLT_done && bltstate != BLT_init;
+}
+
+static void blit_bltset (int con)
 {
 	int i;
 
@@ -565,6 +632,13 @@ static __inline__ void blit_bltset (int con)
 		blitdesc = bltcon1 & 2;
 		blt_info.blitbshift = bltcon1 >> 12;
 		blt_info.blitdownbshift = 16 - blt_info.blitbshift;
+		if ((bltcon1 & 1) && !blitline_started) {
+			write_log (_T("BLITTER: linedraw enabled after starting normal blit! %08x\n"), M68K_GETPC);
+			return;
+		}
+    if (bltstate != BLT_done) {
+    	return;
+    }
 	}
 
 	if (con & 1) {
@@ -575,6 +649,14 @@ static __inline__ void blit_bltset (int con)
 	blit_ch = (bltcon0 & 0x0f00) >> 8;
 	blitline = bltcon1 & 1;
 	blitfill = !!(bltcon1 & 0x18);
+
+	// disable line draw if bltcon0 is written while it is active
+	if (!savestate_state && bltstate != BLT_done && bltstate != BLT_init && blitline && blitline_started) {
+		blitline = 0;
+		bltstate = BLT_done;
+		blit_interrupt = 1;
+		write_log (_T("BLITTER: register modification during linedraw! %08x\n"), M68K_GETPC);
+	}
 
 	if (blitline) {
 		blit_diag = blit_cycle_diagram_line;
@@ -587,6 +669,19 @@ static __inline__ void blit_bltset (int con)
 			}
 		}
 		blit_diag = blitfill && blit_cycle_diagram_fill[blit_ch][0] ? blit_cycle_diagram_fill[blit_ch] : blit_cycle_diagram[blit_ch];
+	}
+
+	// on the fly switching from CH=1 to CH=D -> blitter stops writing (Rampage/TEK)
+	// currently just switch to no-channels mode, better than crashing the demo..
+	if (!savestate_state && invstate ()) {
+		if (blit_ch == 13 && original_ch == 1) {
+			blit_faulty = 1;
+		}
+	}
+
+	if (blit_faulty) {
+		blit_ch = 0;
+		blit_diag = blit_cycle_diagram[blit_ch];
 	}
 
 	blit_dmacount = blit_dmacount2 = 0;
@@ -605,230 +700,152 @@ static __inline__ void blit_bltset (int con)
 	}
 }
 
-static _INLINE_ void blitter_start_init(void)
+void reset_blit (int bltcon)
+{
+  if (bltstate == BLT_done)
+  	return;
+	blit_bltset (bltcon);
+}
+
+static bool waitingblits (void)
+{
+	bool waited = false;
+	while (bltstate != BLT_done && dmaen (DMA_BLITTER)) {
+		waited = true;
+		x_do_cycles (8 * CYCLE_UNIT);
+	}
+	if (bltstate == BLT_done)
+		return true;
+	return false;
+}
+
+static void blitter_start_init (void)
 {
 	blt_info.blitzero = 1;
-	preva = 0;
-	prevb = 0;
+	blitline_started = bltcon1 & 1;
 
 	blit_bltset (1 | 2);
 	ddat1use = 0;
+	blit_interrupt = 0;
+
+  blt_info.bltaold = 0;
+  blt_info.bltbold = 0;
 
 	if (blitline) {
+    blinea_shift = bltcon0 >> 12;
 		blinea = blt_info.bltadat;
 		blineb = (blt_info.bltbdat >> blt_info.blitbshift) | (blt_info.bltbdat << (16 - blt_info.blitbshift));
 		blitonedot = 0;
 		blitsing = bltcon1 & 0x2;
+    blitsign = bltcon1 & 0x40;
 	}
 }
 
-void do_blitter(void)
+void do_blitter ()
 {
 	int cycles;
-  
+	int cleanstart;
+
+	cleanstart = 0;
+	if (bltstate == BLT_done) {
+		blit_faulty = 0;
+		cleanstart = 1;
+	}
+
 	bltstate = BLT_done;
 
+	immediate_blits = currprefs.immediate_blits;
 	blit_firstline_cycles = blit_first_cycle = get_cycles ();
 	blit_last_cycle = 0;
 	blit_cyclecounter = 0;
 
 	blitter_start_init ();
 
-  if(blitter_in_partial_mode)
-  {
-    blit_cycle_entered_wait = 0;
-    if(blitline)
-    {
-      blit_cycles_per_op = blit_dmacount2 + (blit_nod ? 0 : 1);
-      //blit_cycles_per_op = blit_diag[0];
-      blit_cycles_per_vsize = blit_cycles_per_op;
-      blit_init_cycles = 2;   // HRM says nothing about how much cycles required for blitter initialisation
-    }
-    else
-    {
-      blit_cycles_per_op = blit_dmacount2 + (blit_nod ? 0 : 1);
-      //blit_cycles_per_op = blit_diag[0];
-      blit_cycles_per_vsize = blit_cycles_per_op * blt_info.hblitsize;
-      blit_init_cycles = 2;   // HRM says nothing about how much cycles required for blitter initialisation
-      // Used from code below so that maybe_blit behaves same as in normal mode
-      blit_firstline_cycles = blit_first_cycle + (blit_diag[0] * blt_info.hblitsize) * CYCLE_UNIT;
-    }
-    blit_total_required_cycles = blit_cycles_per_vsize * blt_info.vblitsize;
-    blit_cyclecounter = blit_init_cycles + blit_total_required_cycles;
-    blit_init_cycles *= CYCLE_UNIT;
-    blit_vblitsize_done = 0;
-  }
+	if (blitline) {
+		cycles = blt_info.vblitsize;
+	} else {
+		cycles = blt_info.vblitsize * blt_info.hblitsize;
+		blit_firstline_cycles = blit_first_cycle + (blit_diag[0] * blt_info.hblitsize) * CYCLE_UNIT + cpu_cycles;
+	}
+
+	if (cleanstart) {
+		original_ch = blit_ch;
+	}
+
+  bltstate = BLT_init;
+	blit_slowdown = 0;
+
+  if (dmaen(DMA_BLITPRI))
+    set_special (SPCFLAG_BLTNASTY);
   else
-  {        
-  	if (blitline) {
-  		cycles = blt_info.vblitsize;
-  	} else {
-  		cycles = blt_info.vblitsize * blt_info.hblitsize;
-  		blit_firstline_cycles = blit_first_cycle + (blit_diag[0] * blt_info.hblitsize) * CYCLE_UNIT;
-  	}
-	  blit_cyclecounter = cycles * (blit_dmacount2 + (blit_nod ? 0 : 1)); 
-  }
-  
-	bltstate = BLT_init;
-	// blitter_slowdown used to cause gfx glitches in Shadow of the Beast but works now
-	if (!blitter_in_partial_mode && !currprefs.immediate_blits) {
-		blit_slowdown = 0;
-	}
+  	unset_special (SPCFLAG_BLTNASTY);
 
-	if (dmaen(DMA_BLITPRI))
-        setnasty();
-    else
-    	unset_special (SPCFLAG_BLTNASTY);
-
-  if(!dmaen (DMA_BLITTER))
-    return;
-    
-  bltstate = BLT_work;
-
-	if (blitline && blt_info.hblitsize != 2) {
-		blitter_done ();
+	if (blt_info.vblitsize == 0 || (blitline && blt_info.hblitsize != 2)) {
+		if (dmaen (DMA_BLITTER))
+		  blitter_done ();
 		return;
 	}
 
-	if (currprefs.immediate_blits) {
-		blitter_doit ();
-		return;
-	}
-
-  if(blitter_in_partial_mode)
-  {
-    blit_cycle_at_start = get_cycles();
-    blit_cycle_current = blit_cycle_at_start;
-  }
-
-  eventtab[ev_blitter].active = 1;
-  eventtab[ev_blitter].oldcycles = get_cycles ();
-  eventtab[ev_blitter].evtime = blit_cyclecounter * CYCLE_UNIT + get_cycles ();
-  events_schedule();
-}
-
-void blitter_dma_disabled(void)
-{
-  if(bltstate != BLT_work || !blitter_in_partial_mode)
-    return;
-  // execute blitter till current cycle
-  blitter_do_partial(0);
-  if(bltstate == BLT_work)
-  {
-    // We still have something to do...
-    bltstate = BLT_waitDMA;
-    blit_cycle_entered_wait = get_cycles();
-    eventtab[ev_blitter].active = 0;
-    events_schedule();
-  }
-}
-
-void blitter_dma_enabled(void)
-{
-  if(bltstate != BLT_waitDMA || !blitter_in_partial_mode)
-    return;
-    
-  bltstate = BLT_work;
-  // Add cycles we waited to current cycles...
-  unsigned long cycles_waited = get_cycles() - blit_cycle_entered_wait;
-  blit_cycle_current += cycles_waited;
-  eventtab[ev_blitter].active = 1;
-  eventtab[ev_blitter].evtime += cycles_waited;
-  events_schedule();
-  blit_cycle_entered_wait = 0;
-}
-
-void blitter_do_partial(int do_all)
-{
-  if(bltstate != BLT_work && bltstate != BLT_waitDMA)
+  blit_cyclecounter = cycles * (blit_dmacount2 + (blit_nod ? 0 : 1)); 
+	if (!dmaen (DMA_BLITTER))
     return;
 
-  if (!dmaen (DMA_BLITTER) && !do_all)
-    return;
-  
-  unsigned long curr_cpu_cycles = get_cycles();
-  if((curr_cpu_cycles < blit_cycle_current + blit_init_cycles) && !do_all)
-    return; // Blitter not finished with initialisation
-  if(blit_init_cycles > 0)
-  {
-    blit_cycle_current += blit_init_cycles;
-    blit_init_cycles = 0;
-  }
-  
-  int num_lines = 0;
-  while(curr_cpu_cycles > blit_cycle_current || do_all)
-  {
-    num_lines++;
-    blit_cycle_current += blit_cycles_per_vsize * CYCLE_UNIT;
-    if(num_lines + blit_vblitsize_done >= blt_info.vblitsize)
-      break;
-  }
-
-  if(num_lines > 0)
-  {
-    int tmp_vblitsize = blt_info.vblitsize;
-    blt_info.vblitsize = num_lines;
-    actually_do_blit();		
-    blt_info.vblitsize = tmp_vblitsize;
-    blit_vblitsize_done += num_lines;
-    if(blit_vblitsize_done >= blt_info.vblitsize)
-    {
-      if(blitline)
-        bltdpt = bltcpt;
-      blitter_done();
-    }
-    else
-      bltstate = BLT_work; // still not finished
-  }
-}
-
-// Called only from custom.cpp if blitter DMA is now enabled
-void blitter_check_start (void)
-{
-	if (bltstate != BLT_init)
-		return;
-
-  // do the same as in do_blitter after dmaen check
 	bltstate = BLT_work;
 
-	if (blitline && blt_info.hblitsize != 2) {
-		blitter_done ();
-		return;
+	if (immediate_blits) {
+    blitter_doit ();
+    return;
 	}
 
-	if (currprefs.immediate_blits) {
-		blitter_doit ();
-		return;
-	}
-	
-  if(blitter_in_partial_mode)
-  {
-    blit_cycle_at_start = get_cycles();
-    blit_cycle_current = blit_cycle_at_start;
-  }
+  event_newevent(ev_blitter, blit_cyclecounter);
 
-  eventtab[ev_blitter].active = 1;
-  eventtab[ev_blitter].oldcycles = get_cycles ();
-  eventtab[ev_blitter].evtime = blit_cyclecounter * CYCLE_UNIT + get_cycles ();
-  events_schedule();
+	if (dmaen (DMA_BLITTER)) {
+		if (currprefs.waiting_blits) {
+			// wait immediately if all cycles in use and blitter nastry
+			if (blit_dmacount == blit_diag[0] && (regs.spcflags & SPCFLAG_BLTNASTY)) {
+				waitingblits ();
+			}
+		}
+	}
 }
 
-void maybe_blit (int modulo)
+void blitter_check_start (void)
 {
-    if (bltstate == BLT_done)
-	return;
+	blitter_start_init ();
+	bltstate = BLT_work;
 
-    if (modulo && get_cycles() < blit_firstline_cycles)
-	return;
+	if (immediate_blits) {
+		blitter_doit ();
+	} else {
+    event_newevent(ev_blitter, blit_cyclecounter);
+  }
+}
 
-    blitter_handler ();
+void maybe_blit2 (int hack)
+{
+	if (dmaen (DMA_BLITTER)) {
+		bool doit = false;
+		if (currprefs.waiting_blits) { // automatic
+			if (blit_dmacount == blit_diag[0] && (regs.spcflags & SPCFLAG_BLTNASTY))
+				doit = true;
+			else if (currprefs.m68k_speed < 0)
+				doit = true;
+		}
+		if (doit) {
+			if (waitingblits ())
+				return;
+		}
+	}
+
+  if (hack == 1 && (int)get_cycles() - (int)blit_firstline_cycles < 0)
+  	return;
+
+  blitter_handler ();
 }
 
 int blitnasty (void)
 {
 	int cycles, ccnt;
-    if (!(_68k_spcflags & SPCFLAG_BLTNASTY))
-	return 0;
 	if (bltstate == BLT_done)
 		return 0;
 	if (!dmaen (DMA_BLITTER))
@@ -838,41 +855,182 @@ int blitnasty (void)
 	cycles = (get_cycles () - blit_first_cycle) / CYCLE_UNIT;
 	ccnt = 0;
 	while (blit_last_cycle < cycles) {
-	int c;
-	if (blit_last_cycle < blit_diag[0])
-	  	c = blit_diag[1 + blit_last_cycle];
-	  else
-	    c = blit_diag[1 + blit_diag[0] + ((blit_last_cycle - blit_diag[0]) % blit_diag[0])];
-    blit_last_cycle++;
+		int c = channel_state (blit_last_cycle++);
 		if (!c)
 			ccnt++;
 	}
 	return ccnt;
 }
 
-// blitter_slowdown used to cause gfx glitches in Shadow of the Beast but works now
 /* very approximate emulation of blitter slowdown caused by bitplane DMA */
-
 void blitter_slowdown (int ddfstrt, int ddfstop, int totalcycles, int freecycles)
 {
-	static int oddfstrt, oddfstop, ototal, ofree;
-	static int slow;
+  static int oddfstrt, oddfstop, ototal, ofree;
+  static int slow;
 
-	if (!totalcycles || ddfstrt < 0 || ddfstop < 0)
-		return;
-	if (ddfstrt != oddfstrt || ddfstop != oddfstop || totalcycles != ototal || ofree != freecycles) {
-		int linecycles = ((ddfstop - ddfstrt + totalcycles - 1) / totalcycles) * totalcycles;
-		int freelinecycles = ((ddfstop - ddfstrt + totalcycles - 1) / totalcycles) * freecycles;
-		int dmacycles = (linecycles * blit_dmacount) / blit_diag[0];
-		oddfstrt = ddfstrt;
-		oddfstop = ddfstop;
-		ototal = totalcycles;
-		ofree = freecycles;
-		slow = 0;
-		if (dmacycles > freelinecycles)
-			slow = dmacycles - freelinecycles;
-	}
-	if (blit_slowdown < 0 || blitline)
-		return;
-	blit_slowdown += slow;
+  if (!totalcycles || ddfstrt < 0 || ddfstop < 0)
+  	return;
+  if (ddfstrt != oddfstrt || ddfstop != oddfstop || totalcycles != ototal || ofree != freecycles) {
+  	int linecycles = ((ddfstop - ddfstrt + totalcycles - 1) / totalcycles) * totalcycles;
+  	int freelinecycles = ((ddfstop - ddfstrt + totalcycles - 1) / totalcycles) * freecycles;
+	  int dmacycles = (linecycles * blit_dmacount) / blit_diag[0];
+	  oddfstrt = ddfstrt;
+	  oddfstop = ddfstop;
+	  ototal = totalcycles;
+	  ofree = freecycles;
+	  slow = 0;
+	  if (dmacycles > freelinecycles)
+	    slow = dmacycles - freelinecycles;
+  }
+  if (blit_slowdown < 0 || blitline)
+	  return;
+  blit_slowdown += slow;
 }
+
+#ifdef SAVESTATE
+
+uae_u8 *restore_blitter (uae_u8 *src)
+{
+  uae_u32 flags = restore_u32();
+
+	bltstate = BLT_done;
+	if (flags & 4) {
+    bltstate = (flags & 1) ? BLT_done : BLT_init;
+  }
+  return src;
+}
+
+uae_u8 *save_blitter (int *len, uae_u8 *dstptr)
+{
+  uae_u8 *dstbak,*dst;
+  int forced;
+
+  forced = 0;
+  if (bltstate != BLT_done && bltstate != BLT_init) {
+  	write_log (_T("blitter is active, forcing immediate finish\n"));
+	  /* blitter is active just now but we don't have blitter state support yet */
+	  blitter_force_finish ();
+	  forced = 2;
+  }
+  if (dstptr)
+  	dstbak = dst = dstptr;
+  else
+    dstbak = dst = xmalloc (uae_u8, 16);
+  save_u32(((bltstate != BLT_done) ? 0 : 1) | forced | 4);
+  *len = dst - dstbak;
+  return dstbak;
+}
+
+// totally non-real-blitter-like state save but better than nothing..
+
+uae_u8 *restore_blitter_new (uae_u8 *src)
+{
+	uae_u8 state;
+	state = restore_u8 ();
+
+	blit_first_cycle = restore_u32 ();
+	blit_last_cycle = restore_u32 ();
+	blit_firstline_cycles = restore_u32 ();
+	blit_cyclecounter = restore_u32 ();
+	blit_slowdown = restore_u32 ();
+
+	blit_ch = restore_u8 ();
+	blit_dmacount = restore_u8 ();
+	blit_dmacount2 = restore_u8 ();
+	blit_nod = restore_u8 ();
+	blitfc = restore_u8 ();
+	blitife = restore_u8 ();
+
+	blt_info.blitbshift = restore_u8 ();
+	blt_info.blitdownbshift = restore_u8 ();
+	blt_info.blitashift = restore_u8 ();
+	blt_info.blitdownashift = restore_u8 ();
+
+	ddat1use = restore_u8 ();
+
+	blitline = restore_u8 ();
+	blitfill = restore_u8 ();
+	blinea = restore_u16 ();
+	blineb = restore_u16 ();
+	blinea_shift = restore_u8 ();
+	blitonedot = restore_u8 ();
+	blitsing = restore_u8 ();
+	blit_interrupt = restore_u8 ();
+	blt_info.blitzero = restore_u8 ();
+
+	blit_faulty = restore_u8 ();
+	original_ch = restore_u8 ();
+
+	blit_diag = set_cycle_diagram_type (restore_u8 ());
+
+	if (restore_u16 () != 0x1234)
+		write_log (_T("error\n"));
+
+	bltstate = BLT_done;
+	if (state > 0)
+		do_blitter ();
+	return src;
+}
+
+uae_u8 *save_blitter_new (int *len, uae_u8 *dstptr)
+{
+	uae_u8 *dstbak,*dst;
+	if (dstptr)
+		dstbak = dst = dstptr;
+	else
+		dstbak = dst = xmalloc (uae_u8, 1000);
+
+	uae_u8 state;
+	if (bltstate == BLT_done)
+		state = 0;
+	else if (bltstate == BLT_init)
+		state = 1;
+	else
+		state = 2;
+	save_u8 (state);
+
+	if (bltstate != BLT_done) {
+		write_log (_T("BLITTER active while saving state\n"));
+	}
+
+	save_u32 (blit_first_cycle);
+	save_u32 (blit_last_cycle);
+	save_u32 (blit_firstline_cycles);
+	save_u32 (blit_cyclecounter);
+	save_u32 (blit_slowdown);
+
+	save_u8 (blit_ch);
+	save_u8 (blit_dmacount);
+	save_u8 (blit_dmacount2);
+	save_u8 (blit_nod);
+	save_u8 (blitfc);
+	save_u8 (blitife);
+
+	save_u8 (blt_info.blitbshift);
+	save_u8 (blt_info.blitdownbshift);
+	save_u8 (blt_info.blitashift);
+	save_u8 (blt_info.blitdownashift);
+
+	save_u8 (ddat1use);
+
+	save_u8 (blitline);
+	save_u8 (blitfill);
+	save_u16 (blinea);
+	save_u16 (blineb);
+	save_u8 (blinea_shift);
+	save_u8 (blitonedot);
+	save_u8 (blitsing);
+	save_u8 (blit_interrupt);
+	save_u8 (blt_info.blitzero);
+	
+	save_u8 (blit_faulty);
+	save_u8 (original_ch);
+	save_u8 (get_cycle_diagram_type (blit_diag));
+
+	save_u16 (0x1234);
+
+	*len = dst - dstbak;
+	return dstbak;
+}
+
+#endif /* SAVESTATE */

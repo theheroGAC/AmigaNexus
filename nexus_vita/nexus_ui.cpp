@@ -1,0 +1,2180 @@
+#include "nexus_ui.h"
+#include "nexus_lang.h"
+#include "nexus_whdload.h"
+#include "nexus_ftp.h"
+#include "nexus_vkbd.h"
+#include "nexus_compat.h"
+
+#include <vita2d.h>
+#include <psp2/ctrl.h>
+#include <psp2/rtc.h>
+#include <psp2/power.h>
+#include <psp2/io/dirent.h>
+#include <psp2/io/stat.h>
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/common_dialog.h>
+#include <psp2/ime_dialog.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <math.h>
+
+struct UiPalette {
+    uint32_t bg;
+    uint32_t panel;
+    uint32_t panel_alt;
+    uint32_t toolbar;
+    uint32_t toolbar_btn;
+    uint32_t toolbar_hi;
+    uint32_t header;
+    uint32_t border;
+    uint32_t border_light;
+    uint32_t row_a;
+    uint32_t row_b;
+    uint32_t sel_bg;
+    uint32_t sel_txt;
+    uint32_t accent;
+    uint32_t text;
+    uint32_t text_dim;
+    uint32_t ok;
+    uint32_t bad;
+    uint32_t modal_bg;
+    uint32_t modal_hdr;
+};
+
+static UiPalette get_ui_palette(int theme)
+{
+    UiPalette p;
+    if (theme == NEXUS_THEME_LIGHT) {
+        p.bg = 0xFFD4D0C8u;
+        p.panel = 0xFFFFFFFFu;
+        p.panel_alt = 0xFFECE9D8u;
+        p.toolbar = 0xFFD4D0C8u;
+        p.toolbar_btn = 0xFFE4E1D9u;
+        p.toolbar_hi = 0xFF316AC5u;
+        p.header = 0xFFD4D0C8u;
+        p.border = 0xFF808080u;
+        p.border_light = 0xFFFFFFFFu;
+        p.row_a = 0xFFFFFFFFu;
+        p.row_b = 0xFFF2F4F8u;
+        p.sel_bg = 0xFFC56A31u;
+        p.sel_txt = 0xFFFFFFFFu;
+        p.accent = 0xFFC56A31u;
+        p.text = 0xFF101010u;
+        p.text_dim = 0xFF555555u;
+        p.ok = 0xFF1B7E2Cu;
+        p.bad = 0xFF2020CCu;
+        p.modal_bg = 0xFFD4D0C8u;
+        p.modal_hdr = 0xFFC56A31u;
+        return p;
+    }
+    if (theme == NEXUS_THEME_WB) {
+        p.bg = 0xFFAA5500u;
+        p.panel = 0xFF994400u;
+        p.panel_alt = 0xFF883C00u;
+        p.toolbar = 0xFFFFFFFFu;
+        p.toolbar_btn = 0xFFDDDDDDu;
+        p.toolbar_hi = 0xFF2288FFu;
+        p.header = 0xFFFFFFFFu;
+        p.border = 0xFFFFFFFFu;
+        p.border_light = 0xFFFFFFFFu;
+        p.row_a = 0xFFAA5500u;
+        p.row_b = 0xFF994A00u;
+        p.sel_bg = 0xFF2288FFu;
+        p.sel_txt = 0xFFFFFFFFu;
+        p.accent = 0xFF2288FFu;
+        p.text = 0xFFFFFFFFu;
+        p.text_dim = 0xFFE8D0B8u;
+        p.ok = 0xFF55FF55u;
+        p.bad = 0xFF4444FFu;
+        p.modal_bg = 0xFFAA5500u;
+        p.modal_hdr = 0xFFFFFFFFu;
+        return p;
+    }
+    p.bg = 0xFF171310u;
+    p.panel = 0xFF221C17u;
+    p.panel_alt = 0xFF2B241Eu;
+    p.toolbar = 0xFF1C1712u;
+    p.toolbar_btn = 0xFF2E261Fu;
+    p.toolbar_hi = 0xFFE09A20u;
+    p.header = 0xFF312820u;
+    p.border = 0xFF463A2Fu;
+    p.border_light = 0xFF5A4B3Eu;
+    p.row_a = 0xFF221C17u;
+    p.row_b = 0xFF27211Cu;
+    p.sel_bg = 0xFFE09A20u;
+    p.sel_txt = 0xFF12100Eu;
+    p.accent = 0xFFE09A20u;
+    p.text = 0xFFF2EDE8u;
+    p.text_dim = 0xFFB5A89Au;
+    p.ok = 0xFF66E055u;
+    p.bad = 0xFF5566FFu;
+    p.modal_bg = 0xFF241E19u;
+    p.modal_hdr = 0xFF342B23u;
+    return p;
+}
+
+static void draw_thick_line(float x1, float y1, float x2, float y2, float thickness, uint32_t col)
+{
+    vita2d_draw_line(x1, y1, x2, y2, col);
+    if (thickness >= 1.5f) {
+        vita2d_draw_line(x1 + 0.6f, y1, x2 + 0.6f, y2, col);
+        vita2d_draw_line(x1 - 0.6f, y1, x2 - 0.6f, y2, col);
+        vita2d_draw_line(x1, y1 + 0.6f, x2, y2 + 0.6f, col);
+        vita2d_draw_line(x1, y1 - 0.6f, x2, y2 - 0.6f, col);
+    }
+}
+
+static void draw_ring(float cx, float cy, float r, float thickness, uint32_t col)
+{
+    const int segs = 24;
+    for (int i = 0; i < segs; i++) {
+        float a0 = (float)i * 6.2831853f / (float)segs;
+        float a1 = (float)(i + 1) * 6.2831853f / (float)segs;
+        draw_thick_line(cx + cosf(a0) * r, cy + sinf(a0) * r, cx + cosf(a1) * r, cy + sinf(a1) * r, thickness, col);
+    }
+}
+
+float nexus_draw_ps_btn(void *pgf_font, float x, float y, int btn_type, float scale)
+{
+    vita2d_pgf *pgf = (vita2d_pgf *)pgf_font;
+    float h = 18.0f * scale;
+    float cy = y + h * 0.5f;
+
+    if (btn_type == NEXUS_PS_L || btn_type == NEXUS_PS_R) {
+        float w = 24.0f * scale;
+        vita2d_draw_rectangle(x, y + 1.0f, w, h - 2.0f, 0xFF3A414Cu);
+        vita2d_draw_rectangle(x + 1.0f, y + 1.0f, w - 2.0f, 2.0f, 0xFF7B8798u);
+        vita2d_draw_rectangle(x, y + h - 2.0f, w, 1.0f, 0xFF1A1E24u);
+        vita2d_draw_rectangle(x, y + 1.0f, 1.0f, h - 2.0f, 0xFF606B7Au);
+        vita2d_draw_rectangle(x + w - 1.0f, y + 1.0f, 1.0f, h - 2.0f, 0xFF606B7Au);
+        if (pgf) {
+            const char *lbl = (btn_type == NEXUS_PS_L) ? "L" : "R";
+            float ts = 0.65f * scale;
+            int tw = vita2d_pgf_text_width(pgf, ts, lbl);
+            vita2d_pgf_draw_text(pgf, (int)(x + (w - tw) * 0.5f), (int)(cy + 5.0f * scale), 0xFFF4F8FFu, ts, lbl);
+        }
+        return w;
+    }
+
+    if (btn_type == NEXUS_PS_SELECT || btn_type == NEXUS_PS_START) {
+        float w = (btn_type == NEXUS_PS_START ? 42.0f : 32.0f) * scale;
+        float r = (h - 2.0f) * 0.5f;
+        vita2d_draw_fill_circle(x + r, cy, r, 0xFF2E3540u);
+        vita2d_draw_fill_circle(x + w - r, cy, r, 0xFF2E3540u);
+        vita2d_draw_rectangle(x + r, cy - r, w - 2.0f * r, 2.0f * r, 0xFF2E3540u);
+        vita2d_draw_rectangle(x + r, cy - r, w - 2.0f * r, 1.5f, 0xFF6E7C90u);
+        vita2d_draw_rectangle(x + r, cy + r - 1.2f, w - 2.0f * r, 1.2f, 0xFF15191Eu);
+        if (pgf) {
+            const char *lbl = (btn_type == NEXUS_PS_START) ? "START" : "SEL";
+            float ts = 0.56f * scale;
+            int tw = vita2d_pgf_text_width(pgf, ts, lbl);
+            vita2d_pgf_draw_text(pgf, (int)(x + (w - tw) * 0.5f), (int)(cy + 4.5f * scale), 0xFFE8EEF5u, ts, lbl);
+        }
+        return w;
+    }
+
+    if (btn_type == NEXUS_PS_DPAD) {
+        float w = 20.0f * scale;
+        float cx = x + w * 0.5f;
+        vita2d_draw_fill_circle(cx, cy, 9.5f * scale, 0xFF1E2228u);
+        float a = 2.6f * scale;
+        float b = 6.5f * scale;
+        vita2d_draw_rectangle(cx - a, cy - b, a * 2.0f, b * 2.0f, 0xFFD0D8E2u);
+        vita2d_draw_rectangle(cx - b, cy - a, b * 2.0f, a * 2.0f, 0xFFD0D8E2u);
+        vita2d_draw_fill_circle(cx, cy, 1.8f * scale, 0xFF5A6574u);
+        return w;
+    }
+
+    float r = 9.0f * scale;
+    float cx = x + r;
+    vita2d_draw_fill_circle(cx, cy, r + 0.5f, 0xFF101317u);
+    vita2d_draw_fill_circle(cx, cy, r - 0.5f, 0xFF232830u);
+    vita2d_draw_fill_circle(cx - 1.5f * scale, cy - 2.0f * scale, r * 0.55f, 0x22FFFFFFu);
+
+    float s = 4.6f * scale;
+    if (btn_type == NEXUS_PS_CROSS) {
+        uint32_t c = 0xFFFFB840u;
+        draw_thick_line(cx - s, cy - s, cx + s, cy + s, 2.0f, c);
+        draw_thick_line(cx + s, cy - s, cx - s, cy + s, 2.0f, c);
+    } else if (btn_type == NEXUS_PS_CIRCLE) {
+        uint32_t c = 0xFF7A5CFFu;
+        draw_ring(cx, cy, s + 0.2f, 2.0f, c);
+    } else if (btn_type == NEXUS_PS_SQUARE) {
+        uint32_t c = 0xFFFF6BE4u;
+        float q = s * 0.92f;
+        draw_thick_line(cx - q, cy - q, cx + q, cy - q, 1.8f, c);
+        draw_thick_line(cx + q, cy - q, cx + q, cy + q, 1.8f, c);
+        draw_thick_line(cx + q, cy + q, cx - q, cy + q, 1.8f, c);
+        draw_thick_line(cx - q, cy + q, cx - q, cy - q, 1.8f, c);
+    } else if (btn_type == NEXUS_PS_TRIANGLE) {
+        uint32_t c = 0xFF98E83Bu;
+        float tx1 = cx, ty1 = cy - s - 0.5f;
+        float tx2 = cx - s - 0.4f, ty2 = cy + s * 0.85f;
+        float tx3 = cx + s + 0.4f, ty3 = cy + s * 0.85f;
+        draw_thick_line(tx1, ty1, tx2, ty2, 1.8f, c);
+        draw_thick_line(tx2, ty2, tx3, ty3, 1.8f, c);
+        draw_thick_line(tx3, ty3, tx1, ty1, 1.8f, c);
+    }
+    return r * 2.0f;
+}
+
+float nexus_draw_ps_hint(void *pgf_font, float x, float y, int btn_type, const char *label, uint32_t text_col, float text_scale)
+{
+    vita2d_pgf *pgf = (vita2d_pgf *)pgf_font;
+    float bw = nexus_draw_ps_btn(pgf, x, y, btn_type, 0.95f);
+    float nx = x + bw + 5.0f;
+    if (pgf && label && label[0]) {
+        vita2d_pgf_draw_text(pgf, (int)nx, (int)(y + 13.5f), text_col, text_scale, label);
+        nx += vita2d_pgf_text_width(pgf, text_scale, label) + 14.0f;
+    }
+    return nx;
+}
+
+void nexus_draw_boing_ball_3d(void *tex_ptr, float cx, float cy, float radius, float rot_x, float rot_y)
+{
+    vita2d_texture *tex = (vita2d_texture *)tex_ptr;
+    if (!tex || radius <= 2.0f)
+        return;
+    int tw = (int)vita2d_texture_get_width(tex);
+    int th = (int)vita2d_texture_get_height(tex);
+    int dim = tw < th ? tw : th;
+    if (dim < 16)
+        return;
+    uint32_t *datap = (uint32_t *)vita2d_texture_get_datap(tex);
+    unsigned int stride = vita2d_texture_get_stride(tex) / 4;
+    if (!datap || stride == 0)
+        return;
+
+    float r = (float)dim * 0.46f;
+    float half = (float)dim * 0.5f;
+    float cxr = cosf(rot_x), sxr = sinf(rot_x);
+    float cyr = cosf(rot_y), syr = sinf(rot_y);
+    const float inv_pi = 0.318309886f;
+
+    for (int py = 0; py < dim; py++) {
+        float ny = ((float)py + 0.5f - half) / r;
+        float ny2 = ny * ny;
+        uint32_t *row = datap + py * stride;
+        for (int px = 0; px < dim; px++) {
+            float nx = ((float)px + 0.5f - half) / r;
+            float d2 = nx * nx + ny2;
+            if (d2 > 1.0f) {
+                row[px] = 0x00000000u;
+                continue;
+            }
+            float nz = sqrtf(1.0f - d2);
+            float y1 = ny * cxr - nz * sxr;
+            float z1 = ny * sxr + nz * cxr;
+            float x2 = nx * cyr + z1 * syr;
+            float z2 = -nx * syr + z1 * cyr;
+            float lon = atan2f(x2, z2);
+            float lat = asinf(y1 < -1.0f ? -1.0f : (y1 > 1.0f ? 1.0f : y1));
+            int tx_idx = (int)floorf((lon + 3.14159265f) * 8.0f * inv_pi);
+            int ty_idx = (int)floorf((lat + 1.57079633f) * 8.0f * inv_pi);
+            int is_red = ((tx_idx + ty_idx) & 1);
+            float light = -0.35f * nx - 0.35f * ny + 0.87f * nz;
+            if (light < 0.0f) light = 0.0f;
+            float shade = 0.34f + 0.66f * light;
+            uint8_t cr = (uint8_t)((is_red ? 232.0f : 246.0f) * shade);
+            uint8_t cg = (uint8_t)((is_red ? 32.0f : 246.0f) * shade);
+            uint8_t cb = (uint8_t)((is_red ? 32.0f : 250.0f) * shade);
+            float alpha = 1.0f;
+            if (d2 > 0.92f) {
+                alpha = (1.0f - d2) / 0.08f;
+                if (alpha < 0.0f) alpha = 0.0f;
+            }
+            uint8_t ca = (uint8_t)(255.0f * alpha);
+            row[px] = ((uint32_t)ca << 24) | ((uint32_t)cb << 16) | ((uint32_t)cg << 8) | (uint32_t)cr;
+        }
+    }
+    float sc = (radius * 2.0f) / (float)dim;
+    vita2d_draw_texture_part_scale(tex, cx - radius * (half / r), cy - radius * (half / r), 0, 0, (float)dim, (float)dim, sc, sc);
+}
+
+enum UiModal {
+    MODAL_NONE = 0,
+    MODAL_HARDWARE,
+    MODAL_WHDLOAD,
+    MODAL_OPTIONS,
+    MODAL_FTP,
+    MODAL_ABOUT,
+    MODAL_BROWSER
+};
+
+static vita2d_pgf *g_pgf = NULL;
+static int g_category = NEXUS_CAT_ALL;
+static int g_filtered[NEXUS_MAX_GAMES];
+static int g_filtered_count = 0;
+static int g_sel = 0;
+static int g_scroll = 0;
+static char g_search[64] = {0};
+static int g_az_filter = 0;
+static int g_az_cursor = 0;
+static int g_focus_zone = 0;
+static int g_tab_cursor = 0;
+
+static int g_modal = MODAL_NONE;
+static int g_modal_sel = 0;
+static int g_modal_scroll = 0;
+static float g_about_scroll_px = 0.0f;
+static int g_about_paused = 0;
+static NexusHardwareCfg g_edit_hw;
+static int g_edit_game_idx = -1;
+
+static uint32_t g_repeat_at = 0;
+static char g_toast[160] = {0};
+static uint32_t g_toast_until = 0;
+
+static vita2d_texture *g_cover_tex = NULL;
+static vita2d_texture *g_about_boing_tex[2] = { NULL, NULL };
+static int g_about_boing_idx = 0;
+static char g_cover_loaded_path[NEXUS_MAX_PATH] = {0};
+
+static SceUID g_dl_thr = -1;
+static volatile int g_dl_running = 0;
+static volatile int g_dl_cancel = 0;
+static volatile int g_dl_mode = 0;
+static volatile int g_dl_pct = 0;
+static volatile int g_dl_done_kb = 0;
+static volatile int g_dl_tot_kb = 0;
+static char g_dl_stage[128] = {0};
+static volatile int g_dl_result = -1;
+
+static int g_ime_active = 0;
+static uint16_t g_ime_init[64];
+static uint16_t g_ime_buf[64];
+
+static char g_br_dir[NEXUS_MAX_PATH] = "ux0:data";
+static char g_br_items[256][128];
+static int g_br_is_dir[256];
+static int g_br_count = 0;
+static int g_br_target = 0;
+
+static int g_pause_sel = 0;
+static int g_pause_scroll = 0;
+static int g_pause_slot = 0;
+static int g_pause_d0_idx = 0;
+static int g_pause_d1_idx = 1;
+static int g_pause_slot_ok[5] = {0};
+static char g_pause_status[128] = {0};
+
+static const int VISIBLE_ROWS = 15;
+static const int MODAL_VIS_ROWS = 11;
+static const int PAUSE_TOTAL_ROWS = 19;
+static const int PAUSE_VIS_ROWS = 15;
+static const float g_tb_x[7] = { 164.0f, 248.0f, 344.0f, 434.0f, 518.0f, 574.0f, 638.0f };
+static const float g_tb_w[7] = {  80.0f,  92.0f,  86.0f,  80.0f,  52.0f,  60.0f, 122.0f };
+
+void nexus_ui_toast(const char *msg, uint32_t duration_ms)
+{
+    if (!msg)
+        return;
+    snprintf(g_toast, sizeof(g_toast), "%s", msg);
+    g_toast_until = nexus_get_ticks_ms() + duration_ms;
+}
+
+static void free_cover(void)
+{
+    if (g_cover_tex) {
+        vita2d_wait_rendering_done();
+        vita2d_free_texture(g_cover_tex);
+        g_cover_tex = NULL;
+    }
+    g_cover_loaded_path[0] = '\0';
+}
+
+static void ensure_cover_loaded(NexusGameEntry *g)
+{
+    if (!g) {
+        free_cover();
+        return;
+    }
+    nexus_find_cover(g);
+    if (!g->cover_path[0]) {
+        free_cover();
+        return;
+    }
+    if (!strcmp(g->cover_path, g_cover_loaded_path) && g_cover_tex)
+        return;
+    free_cover();
+    size_t l = strlen(g->cover_path);
+    if (l > 4 && !strcasecmp(g->cover_path + l - 4, ".png")) {
+        g_cover_tex = vita2d_load_PNG_file(g->cover_path);
+    } else {
+        g_cover_tex = vita2d_load_JPEG_file(g->cover_path);
+    }
+    if (g_cover_tex) {
+        snprintf(g_cover_loaded_path, sizeof(g_cover_loaded_path), "%s", g->cover_path);
+    }
+}
+
+static void sync_selected_cover(void)
+{
+    if (g_filtered_count > 0 && g_sel >= 0 && g_sel < g_filtered_count) {
+        ensure_cover_loaded(&g_nexus_games[g_filtered[g_sel]]);
+    } else {
+        free_cover();
+    }
+}
+
+static int matches_category(const NexusGameEntry *g, int cat)
+{
+    switch (cat) {
+    case NEXUS_CAT_ALL: return 1;
+    case NEXUS_CAT_FAVORITES: return g->is_favorite;
+    case NEXUS_CAT_RECENT: return g->recent_order > 0;
+    case NEXUS_CAT_WHDLOAD: return g->format == NEXUS_FMT_WHDLOAD;
+    case NEXUS_CAT_FLOPPY: return g->format == NEXUS_FMT_ADF || g->format == NEXUS_FMT_IPF || g->format == NEXUS_FMT_DMS;
+    case NEXUS_CAT_HDF: return g->format == NEXUS_FMT_HDF;
+    case NEXUS_CAT_CD: return g->format == NEXUS_FMT_CD32 || g->format == NEXUS_FMT_CDTV;
+    case NEXUS_CAT_UAE: return g->format == NEXUS_FMT_UAE;
+    case NEXUS_CAT_SYSTEMS: return g->format == NEXUS_FMT_SYSTEM;
+    default: return 1;
+    }
+}
+
+static int count_category(int cat)
+{
+    int c = 0;
+    for (int i = 0; i < g_nexus_game_count; i++) {
+        if (matches_category(&g_nexus_games[i], cat))
+            c++;
+    }
+    return c;
+}
+
+static int str_contains_ci(const char *hay, const char *needle)
+{
+    if (!needle || !needle[0])
+        return 1;
+    if (!hay)
+        return 0;
+    char h[256], n[64];
+    size_t i;
+    for (i = 0; hay[i] && i < 255; i++) h[i] = (char)tolower((unsigned char)hay[i]);
+    h[i] = '\0';
+    for (i = 0; needle[i] && i < 63; i++) n[i] = (char)tolower((unsigned char)needle[i]);
+    n[i] = '\0';
+    return strstr(h, n) != NULL;
+}
+
+static int cmp_recent_idx(const void *a, const void *b)
+{
+    int ia = *(const int *)a;
+    int ib = *(const int *)b;
+    return g_nexus_games[ia].recent_order - g_nexus_games[ib].recent_order;
+}
+
+static int matches_az(const char *title, int az_idx)
+{
+    if (az_idx <= 0 || !title || !title[0])
+        return 1;
+    unsigned char ch = (unsigned char)toupper((unsigned char)title[0]);
+    if (az_idx == 1)
+        return !(ch >= 'A' && ch <= 'Z');
+    return ch == (unsigned char)('A' + az_idx - 2);
+}
+
+static void rebuild_filter(void)
+{
+    g_filtered_count = 0;
+    for (int i = 0; i < g_nexus_game_count; i++) {
+        if (matches_category(&g_nexus_games[i], g_category) &&
+            matches_az(g_nexus_games[i].title, g_az_filter) &&
+            str_contains_ci(g_nexus_games[i].title, g_search)) {
+            g_filtered[g_filtered_count++] = i;
+        }
+    }
+    if (g_category == NEXUS_CAT_RECENT && g_filtered_count > 1) {
+        qsort(g_filtered, (size_t)g_filtered_count, sizeof(int), cmp_recent_idx);
+    }
+    if (g_sel >= g_filtered_count)
+        g_sel = g_filtered_count > 0 ? g_filtered_count - 1 : 0;
+    if (g_sel < 0)
+        g_sel = 0;
+    if (g_sel < g_scroll)
+        g_scroll = g_sel;
+    if (g_sel >= g_scroll + VISIBLE_ROWS)
+        g_scroll = g_sel - VISIBLE_ROWS + 1;
+    if (g_scroll < 0)
+        g_scroll = 0;
+}
+
+static void utf8_to_u16(const char *src, uint16_t *dst, size_t max_chars)
+{
+    size_t n = 0;
+    if (!src || !dst || max_chars == 0)
+        return;
+    for (size_t i = 0; src[i] && n + 1 < max_chars; i++) {
+        uint8_t c = (uint8_t)src[i];
+        if (c < 0x80) {
+            dst[n++] = c;
+        } else if ((c & 0xE0) == 0xC0 && src[i + 1]) {
+            dst[n++] = (uint16_t)(((c & 0x1F) << 6) | ((uint8_t)src[++i] & 0x3F));
+        } else if ((c & 0xF0) == 0xE0 && src[i + 1] && src[i + 2]) {
+            uint16_t ch = (uint16_t)(((c & 0x0F) << 12) | (((uint8_t)src[i + 1] & 0x3F) << 6) | ((uint8_t)src[i + 2] & 0x3F));
+            i += 2;
+            dst[n++] = ch;
+        }
+    }
+    dst[n] = 0;
+}
+
+static void u16_to_utf8(const uint16_t *src, char *dst, size_t dst_sz)
+{
+    size_t j = 0;
+    if (!src || !dst || dst_sz == 0)
+        return;
+    for (size_t i = 0; src[i] && j + 4 < dst_sz; i++) {
+        uint16_t ch = src[i];
+        if (ch < 0x80) {
+            dst[j++] = (char)ch;
+        } else if (ch < 0x800) {
+            dst[j++] = (char)(0xC0 | (ch >> 6));
+            dst[j++] = (char)(0x80 | (ch & 0x3F));
+        } else {
+            dst[j++] = (char)(0xE0 | (ch >> 12));
+            dst[j++] = (char)(0x80 | ((ch >> 6) & 0x3F));
+            dst[j++] = (char)(0x80 | (ch & 0x3F));
+        }
+    }
+    dst[j] = '\0';
+}
+
+static void start_ime_search(void)
+{
+    if (g_ime_active)
+        return;
+    memset(g_ime_init, 0, sizeof(g_ime_init));
+    memset(g_ime_buf, 0, sizeof(g_ime_buf));
+    static uint16_t title_u16[64];
+    memset(title_u16, 0, sizeof(title_u16));
+    utf8_to_u16(nexus_tr(STR_SEARCH_PLACEHOLDER), title_u16, 63);
+    utf8_to_u16(g_search, g_ime_init, 63);
+
+    SceImeDialogParam param;
+    sceImeDialogParamInit(&param);
+    param.supportedLanguages = 0x0001FFFF;
+    param.languagesForced = SCE_TRUE;
+    param.type = SCE_IME_TYPE_BASIC_LATIN;
+    param.option = 0;
+    param.dialogMode = SCE_IME_DIALOG_DIALOG_MODE_WITH_CANCEL;
+    param.textBoxMode = SCE_IME_DIALOG_TEXTBOX_MODE_WITH_CLEAR;
+    param.title = title_u16;
+    param.maxTextLength = 40;
+    param.initialText = g_ime_init;
+    param.inputTextBuffer = g_ime_buf;
+    if (sceImeDialogInit(&param) >= 0) {
+        g_ime_active = 1;
+    } else {
+        nexus_ui_toast("IME error", 1600);
+    }
+}
+
+static void update_ime_search(void)
+{
+    if (!g_ime_active)
+        return;
+    SceCommonDialogStatus st = sceImeDialogGetStatus();
+    if (st == SCE_COMMON_DIALOG_STATUS_FINISHED) {
+        SceImeDialogResult res;
+        memset(&res, 0, sizeof(res));
+        sceImeDialogGetResult(&res);
+        if (res.button == SCE_IME_DIALOG_BUTTON_ENTER) {
+            u16_to_utf8(g_ime_buf, g_search, sizeof(g_search));
+            g_sel = 0;
+            g_scroll = 0;
+            rebuild_filter();
+        }
+        sceImeDialogTerm();
+        g_ime_active = 0;
+    } else if (st == SCE_COMMON_DIALOG_STATUS_NONE) {
+        g_ime_active = 0;
+    }
+}
+
+static void dl_progress_cb(const char *stage, int done_kb, int total_kb, int pct, void *user)
+{
+    (void)user;
+    if (stage)
+        snprintf(g_dl_stage, sizeof(g_dl_stage), "%s", stage);
+    g_dl_done_kb = done_kb;
+    g_dl_tot_kb = total_kb;
+    g_dl_pct = pct;
+}
+
+static int dl_thread_entry(SceSize args, void *argp)
+{
+    (void)args;
+    (void)argp;
+    int ok = 0;
+    if (g_dl_mode == 0)
+        ok = nexus_whdload_download_all(dl_progress_cb, &g_dl_cancel, NULL);
+    else if (g_dl_mode == 1)
+        ok = nexus_whdload_download_sys(dl_progress_cb, &g_dl_cancel, NULL);
+    else
+        ok = nexus_whdload_download_skick(dl_progress_cb, &g_dl_cancel, NULL);
+    g_dl_result = ok ? 1 : 0;
+    g_dl_running = 0;
+    return sceKernelExitDeleteThread(0);
+}
+
+static void start_whd_download(int mode)
+{
+    if (g_dl_running)
+        return;
+    g_dl_mode = mode;
+    g_dl_cancel = 0;
+    g_dl_pct = 0;
+    g_dl_done_kb = 0;
+    g_dl_tot_kb = 0;
+    g_dl_result = -1;
+    snprintf(g_dl_stage, sizeof(g_dl_stage), "%s", nexus_tr(STR_WHD_DOWNLOADING));
+    g_dl_running = 1;
+    g_dl_thr = sceKernelCreateThread("nexus_dl", dl_thread_entry, 0x10000100, 256 * 1024, 0, 0, NULL);
+    if (g_dl_thr >= 0)
+        sceKernelStartThread(g_dl_thr, 0, NULL);
+    else
+        g_dl_running = 0;
+}
+
+static void load_browser_dir(const char *dir)
+{
+    snprintf(g_br_dir, sizeof(g_br_dir), "%s", dir);
+    g_br_count = 0;
+    g_modal_sel = 0;
+    g_modal_scroll = 0;
+    if (strcmp(dir, "ux0:") != 0 && strcmp(dir, "ux0:/") != 0) {
+        snprintf(g_br_items[g_br_count], 128, "..");
+        g_br_is_dir[g_br_count] = 1;
+        g_br_count++;
+    }
+    SceUID dfd = sceIoDopen(dir);
+    if (dfd < 0)
+        return;
+    SceIoDirent ent;
+    while (sceIoDread(dfd, &ent) > 0 && g_br_count < 256) {
+        if (ent.d_name[0] == '.')
+            continue;
+        snprintf(g_br_items[g_br_count], 128, "%s", ent.d_name);
+        g_br_is_dir[g_br_count] = SCE_S_ISDIR(ent.d_stat.st_mode) ? 1 : 0;
+        g_br_count++;
+    }
+    sceIoDclose(dfd);
+}
+
+static void open_hw_modal(int game_idx)
+{
+    g_edit_game_idx = game_idx;
+    if (game_idx >= 0 && game_idx < g_nexus_game_count) {
+        if (!nexus_load_game_profile(g_nexus_games[game_idx].clean_key, &g_edit_hw)) {
+            nexus_hw_apply_preset(&g_edit_hw, g_nexus_games[game_idx].preset_hint);
+            g_edit_hw.sound_stereo = g_nexus_settings.global_hw.sound_stereo;
+            g_edit_hw.sound_filter = g_nexus_settings.global_hw.sound_filter;
+            g_edit_hw.sound_interp = g_nexus_settings.global_hw.sound_interp;
+            g_edit_hw.floppy_speed = g_nexus_settings.global_hw.floppy_speed;
+            g_edit_hw.df1_enable = g_nexus_settings.global_hw.df1_enable;
+        }
+    } else {
+        g_edit_hw = g_nexus_settings.global_hw;
+    }
+    g_modal = MODAL_HARDWARE;
+    g_modal_sel = 0;
+    g_modal_scroll = 0;
+}
+
+static int cycle_int(int cur, const int *vals, int count, int dir)
+{
+    int idx = 0;
+    for (int i = 0; i < count; i++) {
+        if (vals[i] == cur) {
+            idx = i;
+            break;
+        }
+    }
+    idx = (idx + dir + count) % count;
+    return vals[idx];
+}
+
+static void adjust_hw_row(int row, int dir)
+{
+    static const int cpus[] = { 68000, 68010, 68020, 68030, 68040 };
+    static const int fpus[] = { 0, 68881, 68882, 68040 };
+    static const int chips[] = { 512, 1024, 2048, 4096, 8192 };
+    static const int bogos[] = { 0, 512, 1024, 1536 };
+    static const int fasts[] = { 0, 1, 2, 4, 8 };
+    static const int z3s[] = { 0, 8, 16, 32, 64 };
+    static const int rtgs[] = { 0, 4, 8, 16 };
+    static const int fspds[] = { 100, 200, 400, 800 };
+
+    switch (row) {
+    case 0:
+        g_edit_hw.preset = (g_edit_hw.preset + dir + NEXUS_PRESET_COUNT) % NEXUS_PRESET_COUNT;
+        nexus_hw_apply_preset(&g_edit_hw, g_edit_hw.preset);
+        break;
+    case 1: g_edit_hw.cpu_model = cycle_int(g_edit_hw.cpu_model, cpus, 5, dir); break;
+    case 2: g_edit_hw.fpu_model = cycle_int(g_edit_hw.fpu_model, fpus, 4, dir); break;
+    case 3: g_edit_hw.jit_enable = !g_edit_hw.jit_enable; break;
+    case 4: g_edit_hw.chipset = (g_edit_hw.chipset + dir + 3) % 3; break;
+    case 5: g_edit_hw.ntsc = !g_edit_hw.ntsc; break;
+    case 6: g_edit_hw.chip_kb = cycle_int(g_edit_hw.chip_kb, chips, 5, dir); break;
+    case 7: g_edit_hw.bogo_kb = cycle_int(g_edit_hw.bogo_kb, bogos, 4, dir); break;
+    case 8: g_edit_hw.fast_mb = cycle_int(g_edit_hw.fast_mb, fasts, 5, dir); break;
+    case 9: g_edit_hw.z3_mb = cycle_int(g_edit_hw.z3_mb, z3s, 5, dir); break;
+    case 10: g_edit_hw.rtg_mb = cycle_int(g_edit_hw.rtg_mb, rtgs, 4, dir); break;
+    case 11: g_edit_hw.fast_copper = !g_edit_hw.fast_copper; break;
+    case 12: g_edit_hw.immediate_blits = !g_edit_hw.immediate_blits; break;
+    case 13: g_edit_hw.line_doubling = !g_edit_hw.line_doubling; break;
+    case 14: g_edit_hw.bsdsocket = !g_edit_hw.bsdsocket; break;
+    case 15: g_edit_hw.sound_stereo = !g_edit_hw.sound_stereo; break;
+    case 16: g_edit_hw.sound_filter = (g_edit_hw.sound_filter + dir + 3) % 3; break;
+    case 17: g_edit_hw.sound_interp = (g_edit_hw.sound_interp + dir + 4) % 4; break;
+    case 18: g_edit_hw.floppy_speed = cycle_int(g_edit_hw.floppy_speed, fspds, 4, dir); break;
+    case 19: g_edit_hw.df1_enable = !g_edit_hw.df1_enable; break;
+    case 20: {
+        int f1 = g_edit_hw.map_fire1 >= 0 ? g_edit_hw.map_fire1 : g_nexus_settings.map_fire1;
+        int f2 = g_edit_hw.map_fire2 >= 0 ? g_edit_hw.map_fire2 : g_nexus_settings.map_fire2;
+        int uj = g_edit_hw.map_up_jump >= 0 ? g_edit_hw.map_up_jump : g_nexus_settings.map_up_jump;
+        int sp = g_edit_hw.map_space >= 0 ? g_edit_hw.map_space : g_nexus_settings.map_space;
+        if (g_edit_hw.map_fire1 < 0 && g_edit_hw.map_up_jump < 0) {
+            nexus_apply_ctrl_preset(&g_edit_hw.map_fire1, &g_edit_hw.map_fire2, &g_edit_hw.map_up_jump, &g_edit_hw.map_space, 1);
+        } else {
+            int cur = nexus_detect_ctrl_preset(f1, f2, uj, sp);
+            int nxt = (cur + (dir == 0 ? 1 : dir) + 4) % 4;
+            if (nxt == 3) {
+                g_edit_hw.map_fire1 = NEXUS_BTN_INHERIT;
+                g_edit_hw.map_fire2 = NEXUS_BTN_INHERIT;
+                g_edit_hw.map_up_jump = NEXUS_BTN_INHERIT;
+                g_edit_hw.map_space = NEXUS_BTN_INHERIT;
+            } else {
+                nexus_apply_ctrl_preset(&g_edit_hw.map_fire1, &g_edit_hw.map_fire2, &g_edit_hw.map_up_jump, &g_edit_hw.map_space, nxt);
+            }
+        }
+        break;
+    }
+    case 21: {
+        int v = g_edit_hw.map_up_jump + 1;
+        v = (v + dir + NEXUS_BTN_COUNT + 1) % (NEXUS_BTN_COUNT + 1);
+        g_edit_hw.map_up_jump = v - 1;
+        break;
+    }
+    case 22: {
+        int v = g_edit_hw.map_fire1 + 1;
+        v = (v + dir + NEXUS_BTN_COUNT + 1) % (NEXUS_BTN_COUNT + 1);
+        g_edit_hw.map_fire1 = v - 1;
+        break;
+    }
+    case 23: {
+        int v = g_edit_hw.map_fire2 + 1;
+        v = (v + dir + NEXUS_BTN_COUNT + 1) % (NEXUS_BTN_COUNT + 1);
+        g_edit_hw.map_fire2 = v - 1;
+        break;
+    }
+    case 24:
+        if (dir == 0) {
+            g_br_target = 0;
+            load_browser_dir(NEXUS_KICK_DIR);
+            g_modal = MODAL_BROWSER;
+        } else {
+            g_edit_hw.kick_override[0] = '\0';
+        }
+        break;
+    case 25:
+        if (g_edit_game_idx >= 0) {
+            nexus_save_game_profile(g_nexus_games[g_edit_game_idx].clean_key, &g_edit_hw);
+            nexus_ui_toast(nexus_tr(STR_SAVE), 1800);
+        }
+        g_modal = MODAL_NONE;
+        break;
+    case 26:
+        g_nexus_settings.global_hw = g_edit_hw;
+        nexus_settings_save();
+        nexus_ui_toast(nexus_tr(STR_SAVE), 1800);
+        g_modal = MODAL_NONE;
+        break;
+    case 27:
+        if (g_edit_game_idx >= 0) {
+            nexus_delete_game_profile(g_nexus_games[g_edit_game_idx].clean_key);
+            nexus_ui_toast(nexus_tr(STR_RESET), 1800);
+        }
+        g_modal = MODAL_NONE;
+        break;
+    default: break;
+    }
+}
+
+static const char *ctrl_preset_label(int preset_id)
+{
+    switch (preset_id) {
+    case 0: return "Standard (X=Fire []=Up)";
+    case 1: return "Platformer (X=Up []=Fire)";
+    case 2: return "Alt (X=Fire Tr=Up)";
+    default: return "Custom";
+    }
+}
+
+static const char *btn_name(int b)
+{
+    switch (b) {
+    case NEXUS_BTN_INHERIT: return "Global";
+    case NEXUS_BTN_CROSS: return "Cross (X)";
+    case NEXUS_BTN_CIRCLE: return "Circle (O)";
+    case NEXUS_BTN_SQUARE: return "Square";
+    case NEXUS_BTN_TRIANGLE: return "Triangle";
+    case NEXUS_BTN_L: return "Trigger L";
+    case NEXUS_BTN_R: return "Trigger R";
+    default: return "OFF";
+    }
+}
+
+static int adjust_opt_row(int row, int dir)
+{
+    switch (row) {
+    case 0:
+        g_nexus_settings.language = (g_nexus_settings.language + dir + NEXUS_LANG_COUNT) % NEXUS_LANG_COUNT;
+        nexus_lang_set(g_nexus_settings.language);
+        break;
+    case 1:
+        g_nexus_settings.theme = (g_nexus_settings.theme + dir + NEXUS_THEME_COUNT) % NEXUS_THEME_COUNT;
+        break;
+    case 2:
+        g_nexus_settings.picture_mode = (g_nexus_settings.picture_mode + dir + NEXUS_PIC_COUNT) % NEXUS_PIC_COUNT;
+        break;
+    case 3:
+        g_nexus_settings.filter_mode = (g_nexus_settings.filter_mode + dir + NEXUS_FILTER_COUNT) % NEXUS_FILTER_COUNT;
+        break;
+    case 4:
+        g_nexus_settings.scanlines = (g_nexus_settings.scanlines + dir + NEXUS_SCAN_COUNT) % NEXUS_SCAN_COUNT;
+        break;
+    case 5: g_nexus_settings.show_leds = !g_nexus_settings.show_leds; break;
+    case 6: g_nexus_settings.show_fps = !g_nexus_settings.show_fps; break;
+    case 7: g_nexus_settings.floppy_sound = !g_nexus_settings.floppy_sound; break;
+    case 8: g_nexus_settings.turbo_default = !g_nexus_settings.turbo_default; break;
+    case 9: g_nexus_settings.touch_mouse = !g_nexus_settings.touch_mouse; break;
+    case 10: g_nexus_settings.joy_swap = !g_nexus_settings.joy_swap; break;
+    case 11: g_nexus_settings.vkbd_theme = (g_nexus_settings.vkbd_theme + dir + NEXUS_VKBD_THEME_COUNT) % NEXUS_VKBD_THEME_COUNT; break;
+    case 12: g_nexus_settings.vkbd_lang = (g_nexus_settings.vkbd_lang + dir + NEXUS_LANG_COUNT) % NEXUS_LANG_COUNT; break;
+    case 13: {
+        int cur = nexus_detect_ctrl_preset(g_nexus_settings.map_fire1, g_nexus_settings.map_fire2, g_nexus_settings.map_up_jump, g_nexus_settings.map_space);
+        int nxt = (cur + (dir == 0 ? 1 : dir) + 3) % 3;
+        nexus_apply_ctrl_preset(&g_nexus_settings.map_fire1, &g_nexus_settings.map_fire2, &g_nexus_settings.map_up_jump, &g_nexus_settings.map_space, nxt);
+        break;
+    }
+    case 14: g_nexus_settings.map_fire1 = (g_nexus_settings.map_fire1 + dir + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT; break;
+    case 15: g_nexus_settings.map_fire2 = (g_nexus_settings.map_fire2 + dir + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT; break;
+    case 16: g_nexus_settings.map_up_jump = (g_nexus_settings.map_up_jump + dir + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT; break;
+    case 17: g_nexus_settings.map_space = (g_nexus_settings.map_space + dir + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT; break;
+    case 18:
+        if (dir == 0) {
+            g_br_target = 1;
+            load_browser_dir("ux0:data");
+            g_modal = MODAL_BROWSER;
+        }
+        break;
+    case 19:
+        if (dir == 0) {
+            g_br_target = 2;
+            load_browser_dir("ux0:data");
+            g_modal = MODAL_BROWSER;
+        }
+        break;
+    case 20:
+        nexus_scan_library();
+        rebuild_filter();
+        nexus_ui_toast(nexus_tr(STR_READY), 1500);
+        g_modal = MODAL_NONE;
+        break;
+    case 21:
+        nexus_settings_save();
+        return NEXUS_ACT_QUIT_LIVEAREA;
+    default: break;
+    }
+    nexus_settings_save();
+    return NEXUS_ACT_NONE;
+}
+
+void nexus_ui_set_font(void *pgf_font)
+{
+    g_pgf = (vita2d_pgf *)pgf_font;
+}
+
+void nexus_ui_init(void *pgf_font)
+{
+    g_pgf = (vita2d_pgf *)pgf_font;
+    g_category = NEXUS_CAT_ALL;
+    g_modal = MODAL_NONE;
+    g_sel = 0;
+    g_scroll = 0;
+    g_az_filter = 0;
+    g_az_cursor = 0;
+    g_focus_zone = 0;
+    g_tab_cursor = 0;
+    g_search[0] = '\0';
+    for (int i = 0; i < 2; i++) {
+        if (!g_about_boing_tex[i]) {
+            g_about_boing_tex[i] = vita2d_create_empty_texture_format(140, 140, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR);
+        }
+    }
+    rebuild_filter();
+    sync_selected_cover();
+}
+
+void nexus_ui_shutdown(void)
+{
+    if (g_dl_running) {
+        g_dl_cancel = 1;
+        if (g_dl_thr >= 0) {
+            sceKernelWaitThreadEnd(g_dl_thr, NULL, NULL);
+            sceKernelDeleteThread(g_dl_thr);
+            g_dl_thr = -1;
+        }
+        g_dl_running = 0;
+    }
+    free_cover();
+    vita2d_wait_rendering_done();
+    for (int i = 0; i < 2; i++) {
+        if (g_about_boing_tex[i]) {
+            vita2d_free_texture(g_about_boing_tex[i]);
+            g_about_boing_tex[i] = NULL;
+        }
+    }
+}
+
+void nexus_ui_reset_state(void)
+{
+    g_modal = MODAL_NONE;
+    rebuild_filter();
+    sync_selected_cover();
+}
+
+static int nexus_ui_run_frame_inner(uint32_t newly_pressed, uint32_t held, int lx, int ly, int touch_down, int touch_click, int tx, int ty, uint32_t now_ms, int *out_game_idx)
+{
+    (void)lx;
+    (void)touch_down;
+    if (out_game_idx)
+        *out_game_idx = -1;
+
+    if (g_ime_active) {
+        update_ime_search();
+        return NEXUS_ACT_NONE;
+    }
+
+    if (g_dl_result >= 0 && !g_dl_running) {
+        nexus_ui_toast(g_dl_result == 1 ? nexus_tr(STR_WHD_DONE) : nexus_tr(STR_WHD_ERROR), 2600);
+        g_dl_result = -1;
+    }
+
+    int nav_dy = 0;
+    int nav_dx = 0;
+    if (newly_pressed & SCE_CTRL_UP) nav_dy = -1;
+    else if (newly_pressed & SCE_CTRL_DOWN) nav_dy = 1;
+    else if (newly_pressed & SCE_CTRL_LEFT) nav_dx = -1;
+    else if (newly_pressed & SCE_CTRL_RIGHT) nav_dx = 1;
+    else if (now_ms >= g_repeat_at) {
+        if ((held & SCE_CTRL_UP) || ly < -65) nav_dy = -1;
+        else if ((held & SCE_CTRL_DOWN) || ly > 65) nav_dy = 1;
+        else if (held & SCE_CTRL_LEFT) nav_dx = -1;
+        else if (held & SCE_CTRL_RIGHT) nav_dx = 1;
+    }
+    if (nav_dy != 0 || nav_dx != 0) {
+        g_repeat_at = now_ms + ((newly_pressed & (SCE_CTRL_UP | SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) ? 240 : 75);
+    }
+
+    if (g_modal == MODAL_HARDWARE) {
+        const int max_rows = 28;
+        if (nav_dy != 0) {
+            g_modal_sel = (g_modal_sel + nav_dy + max_rows) % max_rows;
+            if (g_modal_sel < g_modal_scroll) g_modal_scroll = g_modal_sel;
+            if (g_modal_sel >= g_modal_scroll + MODAL_VIS_ROWS) g_modal_scroll = g_modal_sel - (MODAL_VIS_ROWS - 1);
+        }
+        if (nav_dx != 0) adjust_hw_row(g_modal_sel, nav_dx);
+        if (newly_pressed & SCE_CTRL_CROSS) adjust_hw_row(g_modal_sel, g_modal_sel >= 24 ? 0 : 1);
+        if (newly_pressed & SCE_CTRL_CIRCLE) g_modal = MODAL_NONE;
+        return NEXUS_ACT_NONE;
+    }
+
+    if (g_modal == MODAL_OPTIONS) {
+        const int max_rows = 22;
+        if (nav_dy != 0) {
+            g_modal_sel = (g_modal_sel + nav_dy + max_rows) % max_rows;
+            if (g_modal_sel < g_modal_scroll) g_modal_scroll = g_modal_sel;
+            if (g_modal_sel >= g_modal_scroll + MODAL_VIS_ROWS) g_modal_scroll = g_modal_sel - (MODAL_VIS_ROWS - 1);
+        }
+        if (nav_dx != 0) return adjust_opt_row(g_modal_sel, nav_dx);
+        if (newly_pressed & SCE_CTRL_CROSS) return adjust_opt_row(g_modal_sel, (g_modal_sel == 18 || g_modal_sel == 19) ? 0 : 1);
+        if (newly_pressed & SCE_CTRL_CIRCLE) g_modal = MODAL_NONE;
+        return NEXUS_ACT_NONE;
+    }
+
+    if (g_modal == MODAL_WHDLOAD) {
+        if (nav_dy != 0) g_modal_sel = (g_modal_sel + nav_dy + 4) % 4;
+        if (newly_pressed & SCE_CTRL_CROSS) {
+            if (g_modal_sel == 0) start_whd_download(0);
+            else if (g_modal_sel == 1) start_whd_download(1);
+            else if (g_modal_sel == 2) start_whd_download(2);
+            else {
+                if (g_dl_running) g_dl_cancel = 1;
+                else g_modal = MODAL_NONE;
+            }
+        }
+        if (newly_pressed & SCE_CTRL_CIRCLE) {
+            if (g_dl_running) g_dl_cancel = 1;
+            else g_modal = MODAL_NONE;
+        }
+        return NEXUS_ACT_NONE;
+    }
+
+    if (g_modal == MODAL_FTP) {
+        if (newly_pressed & SCE_CTRL_CROSS) {
+            if (nexus_ftp_is_running()) nexus_ftp_stop();
+            else nexus_ftp_start();
+        }
+        if (newly_pressed & SCE_CTRL_CIRCLE) g_modal = MODAL_NONE;
+        return NEXUS_ACT_NONE;
+    }
+
+    if (g_modal == MODAL_ABOUT) {
+        const float max_px = 520.0f;
+        if (!g_about_paused) {
+            g_about_scroll_px += 0.65f;
+            if (g_about_scroll_px > max_px)
+                g_about_scroll_px = -140.0f;
+        }
+        if ((held & SCE_CTRL_UP) || ly < -65) {
+            g_about_scroll_px -= 4.5f;
+            if (g_about_scroll_px < 0.0f) g_about_scroll_px = 0.0f;
+        } else if ((held & SCE_CTRL_DOWN) || ly > 65) {
+            g_about_scroll_px += 4.5f;
+            if (g_about_scroll_px > max_px) g_about_scroll_px = max_px;
+        }
+        if (newly_pressed & SCE_CTRL_LTRIGGER) {
+            g_about_scroll_px -= 90.0f;
+            if (g_about_scroll_px < 0.0f) g_about_scroll_px = 0.0f;
+        }
+        if (newly_pressed & SCE_CTRL_RTRIGGER) {
+            g_about_scroll_px += 90.0f;
+            if (g_about_scroll_px > max_px) g_about_scroll_px = max_px;
+        }
+        if (newly_pressed & SCE_CTRL_SQUARE)
+            g_about_paused = !g_about_paused;
+        if (newly_pressed & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE | SCE_CTRL_START))
+            g_modal = MODAL_NONE;
+        return NEXUS_ACT_NONE;
+    }
+
+    if (g_modal == MODAL_BROWSER) {
+        if (nav_dy != 0 && g_br_count > 0) {
+            g_modal_sel = (g_modal_sel + nav_dy + g_br_count) % g_br_count;
+            if (g_modal_sel < g_modal_scroll) g_modal_scroll = g_modal_sel;
+            if (g_modal_sel >= g_modal_scroll + MODAL_VIS_ROWS) g_modal_scroll = g_modal_sel - (MODAL_VIS_ROWS - 1);
+        }
+        if (newly_pressed & SCE_CTRL_SQUARE && (g_br_target == 1 || g_br_target == 2)) {
+            if (g_br_target == 1) snprintf(g_nexus_settings.custom_games_dir, NEXUS_MAX_PATH, "%s", g_br_dir);
+            else snprintf(g_nexus_settings.custom_kick_dir, NEXUS_MAX_PATH, "%s", g_br_dir);
+            nexus_settings_save();
+            nexus_scan_library();
+            rebuild_filter();
+            g_modal = MODAL_OPTIONS;
+            return NEXUS_ACT_NONE;
+        }
+        if (newly_pressed & SCE_CTRL_CROSS && g_br_count > 0) {
+            if (!strcmp(g_br_items[g_modal_sel], "..")) {
+                char up[NEXUS_MAX_PATH];
+                snprintf(up, sizeof(up), "%s", g_br_dir);
+                char *sl = strrchr(up, '/');
+                if (sl) *sl = '\0';
+                else snprintf(up, sizeof(up), "ux0:");
+                load_browser_dir(up);
+            } else {
+                char next[NEXUS_MAX_PATH];
+                snprintf(next, sizeof(next), "%s/%s", g_br_dir, g_br_items[g_modal_sel]);
+                if (g_br_is_dir[g_modal_sel]) {
+                    load_browser_dir(next);
+                } else if (g_br_target == 0) {
+                    snprintf(g_edit_hw.kick_override, NEXUS_MAX_PATH, "%s", next);
+                    g_modal = MODAL_HARDWARE;
+                }
+            }
+        }
+        if (newly_pressed & SCE_CTRL_CIRCLE) {
+            g_modal = (g_br_target == 0) ? MODAL_HARDWARE : MODAL_OPTIONS;
+        }
+        return NEXUS_ACT_NONE;
+    }
+
+    if (newly_pressed & SCE_CTRL_LTRIGGER) {
+        g_category = (g_category + NEXUS_CAT_COUNT - 1) % NEXUS_CAT_COUNT;
+        g_sel = 0;
+        g_scroll = 0;
+        rebuild_filter();
+    }
+    if (newly_pressed & SCE_CTRL_RTRIGGER) {
+        g_category = (g_category + 1) % NEXUS_CAT_COUNT;
+        g_sel = 0;
+        g_scroll = 0;
+        rebuild_filter();
+    }
+    if (g_focus_zone == 2) {
+        if (nav_dx != 0)
+            g_tab_cursor = (g_tab_cursor + nav_dx + 7) % 7;
+        if (newly_pressed & SCE_CTRL_DOWN)
+            g_focus_zone = 0;
+        if (newly_pressed & SCE_CTRL_CROSS) {
+            g_focus_zone = 0;
+            if (g_tab_cursor == 0) {
+                g_modal = MODAL_NONE;
+            } else if (g_tab_cursor == 1) {
+                open_hw_modal(g_filtered_count > 0 ? g_filtered[g_sel] : -1);
+            } else if (g_tab_cursor == 2) {
+                g_modal = MODAL_WHDLOAD;
+                g_modal_sel = 0;
+            } else if (g_tab_cursor == 3) {
+                g_modal = MODAL_OPTIONS;
+                g_modal_sel = 0;
+                g_modal_scroll = 0;
+            } else if (g_tab_cursor == 4) {
+                g_modal = MODAL_FTP;
+            } else if (g_tab_cursor == 5) {
+                g_nexus_settings.theme = (g_nexus_settings.theme + 1) % NEXUS_THEME_COUNT;
+                nexus_settings_save();
+            } else if (g_tab_cursor == 6) {
+                g_modal = MODAL_ABOUT;
+                g_about_scroll_px = 0.0f;
+                g_about_paused = 0;
+            }
+            return NEXUS_ACT_NONE;
+        }
+    } else {
+        if ((g_sel == 0 || g_filtered_count == 0) && (newly_pressed & SCE_CTRL_UP)) {
+            g_focus_zone = 2;
+        } else if (nav_dy != 0 && g_filtered_count > 0) {
+            g_sel = (g_sel + nav_dy + g_filtered_count) % g_filtered_count;
+            if (g_sel < g_scroll) g_scroll = g_sel;
+            if (g_sel >= g_scroll + VISIBLE_ROWS) g_scroll = g_sel - VISIBLE_ROWS + 1;
+        }
+        if (nav_dx != 0) {
+            g_az_filter = (g_az_filter + nav_dx + 28) % 28;
+            g_az_cursor = g_az_filter;
+            g_sel = 0;
+            g_scroll = 0;
+            rebuild_filter();
+        }
+        if ((newly_pressed & SCE_CTRL_SQUARE) && g_filtered_count > 0) {
+            nexus_toggle_favorite(g_filtered[g_sel]);
+            rebuild_filter();
+        }
+        if ((newly_pressed & SCE_CTRL_TRIANGLE) && g_filtered_count > 0) {
+            char msg[128];
+            nexus_cover_download(&g_nexus_games[g_filtered[g_sel]], msg, sizeof(msg));
+            nexus_ui_toast(msg, 2200);
+            ensure_cover_loaded(&g_nexus_games[g_filtered[g_sel]]);
+        }
+        if ((newly_pressed & SCE_CTRL_CROSS) && g_filtered_count > 0) {
+            int gi = g_filtered[g_sel];
+            if (g_nexus_games[gi].format == NEXUS_FMT_WHDLOAD && !nexus_whdload_has_sys()) {
+                g_modal = MODAL_WHDLOAD;
+                g_modal_sel = 0;
+                nexus_ui_toast(nexus_tr(STR_WHDLOAD_MISSING), 2600);
+                return NEXUS_ACT_NONE;
+            }
+            if (out_game_idx)
+                *out_game_idx = gi;
+            return NEXUS_ACT_LAUNCH_GAME;
+        }
+    }
+    if (newly_pressed & SCE_CTRL_SELECT) {
+        start_ime_search();
+    }
+    if (newly_pressed & SCE_CTRL_START) {
+        g_modal = MODAL_ABOUT;
+        g_about_scroll_px = 0.0f;
+        g_about_paused = 0;
+    }
+    if (newly_pressed & SCE_CTRL_CIRCLE) {
+        if (g_focus_zone != 0) {
+            g_focus_zone = 0;
+        } else {
+            g_modal = MODAL_OPTIONS;
+            g_modal_sel = 0;
+            g_modal_scroll = 0;
+        }
+    }
+
+    if (touch_click) {
+        if (ty < 36) {
+            g_focus_zone = 0;
+            for (int tb = 0; tb < 7; tb++) {
+                if (tx >= (int)g_tb_x[tb] && tx < (int)(g_tb_x[tb] + g_tb_w[tb])) {
+                    if (tb == 0) { g_modal = MODAL_NONE; }
+                    else if (tb == 1) { open_hw_modal(g_filtered_count > 0 ? g_filtered[g_sel] : -1); }
+                    else if (tb == 2) { g_modal = MODAL_WHDLOAD; g_modal_sel = 0; }
+                    else if (tb == 3) { g_modal = MODAL_OPTIONS; g_modal_sel = 0; g_modal_scroll = 0; }
+                    else if (tb == 4) { g_modal = MODAL_FTP; }
+                    else if (tb == 5) {
+                        g_nexus_settings.theme = (g_nexus_settings.theme + 1) % NEXUS_THEME_COUNT;
+                        nexus_settings_save();
+                    } else if (tb == 6) {
+                        g_modal = MODAL_ABOUT;
+                        g_about_scroll_px = 0.0f;
+                        g_about_paused = 0;
+                    }
+                    break;
+                }
+            }
+        } else if (tx < 168 && ty >= 66 && ty < 66 + NEXUS_CAT_COUNT * 28) {
+            g_focus_zone = 0;
+            g_category = (ty - 66) / 28;
+            g_sel = 0;
+            g_scroll = 0;
+            rebuild_filter();
+        } else if (tx >= 172 && tx < 690 && ty >= 64 && ty < 88) {
+            int az = -1;
+            if (tx < 204) az = 0;
+            else if (tx < 222) az = 1;
+            else {
+                int idx = 2 + (tx - 222) / 18;
+                if (idx >= 2 && idx < 28) az = idx;
+            }
+            if (az >= 0) {
+                g_az_filter = az;
+                g_az_cursor = az;
+                g_focus_zone = 0;
+                g_sel = 0;
+                g_scroll = 0;
+                rebuild_filter();
+            }
+        } else if (tx >= 174 && tx < 690 && ty >= 90 && ty < 90 + (int)(VISIBLE_ROWS * 26.5f)) {
+            g_focus_zone = 0;
+            int row = g_scroll + (int)((float)(ty - 90) / 26.5f);
+            if (row < g_filtered_count) {
+                if (row == g_sel) {
+                    int gi = g_filtered[g_sel];
+                    if (g_nexus_games[gi].format == NEXUS_FMT_WHDLOAD && !nexus_whdload_has_sys()) {
+                        g_modal = MODAL_WHDLOAD;
+                        g_modal_sel = 0;
+                        nexus_ui_toast(nexus_tr(STR_WHDLOAD_MISSING), 2600);
+                        return NEXUS_ACT_NONE;
+                    }
+                    if (out_game_idx)
+                        *out_game_idx = gi;
+                    return NEXUS_ACT_LAUNCH_GAME;
+                }
+                g_sel = row;
+            }
+        } else if (tx >= 706 && tx < 944 && ty >= 240 && ty < 272 && g_filtered_count > 0) {
+            char msg[128];
+            nexus_cover_download(&g_nexus_games[g_filtered[g_sel]], msg, sizeof(msg));
+            nexus_ui_toast(msg, 2200);
+            ensure_cover_loaded(&g_nexus_games[g_filtered[g_sel]]);
+        } else if (tx >= 706 && tx < 944 && ty >= 458 && ty < 504 && g_filtered_count > 0) {
+            int gi = g_filtered[g_sel];
+            if (g_nexus_games[gi].format == NEXUS_FMT_WHDLOAD && !nexus_whdload_has_sys()) {
+                g_modal = MODAL_WHDLOAD;
+                g_modal_sel = 0;
+                nexus_ui_toast(nexus_tr(STR_WHDLOAD_MISSING), 2600);
+                return NEXUS_ACT_NONE;
+            }
+            if (out_game_idx)
+                *out_game_idx = gi;
+            return NEXUS_ACT_LAUNCH_GAME;
+        }
+    }
+
+    return NEXUS_ACT_NONE;
+}
+
+int nexus_ui_run_frame(uint32_t newly_pressed, uint32_t held, int lx, int ly, int touch_down, int touch_click, int tx, int ty, uint32_t now_ms, int *out_game_idx)
+{
+    int act = nexus_ui_run_frame_inner(newly_pressed, held, lx, ly, touch_down, touch_click, tx, ty, now_ms, out_game_idx);
+    sync_selected_cover();
+    return act;
+}
+
+static void fit_truncate_text(const char *src, char *out, size_t out_sz, float scale, float max_w)
+{
+    if (!out || out_sz == 0)
+        return;
+    if (!src) {
+        out[0] = '\0';
+        return;
+    }
+    snprintf(out, out_sz, "%s", src);
+    if (!g_pgf || max_w <= 12.0f)
+        return;
+    if ((float)vita2d_pgf_text_width(g_pgf, scale, out) <= max_w)
+        return;
+    size_t len = strlen(out);
+    while (len > 0) {
+        len--;
+        while (len > 0 && (((unsigned char)out[len] & 0xC0u) == 0x80u))
+            len--;
+        if (len + 4 >= out_sz)
+            continue;
+        out[len] = '\0';
+        char cand[256];
+        snprintf(cand, sizeof(cand), "%s...", out);
+        if ((float)vita2d_pgf_text_width(g_pgf, scale, cand) <= max_w || len == 0) {
+            snprintf(out, out_sz, "%s", cand);
+            return;
+        }
+    }
+}
+
+static void draw_fitted_left(float x, float y_base, float max_w, uint32_t col, float scale, const char *txt)
+{
+    if (!g_pgf || !txt || !txt[0])
+        return;
+    float s = scale;
+    int tw = vita2d_pgf_text_width(g_pgf, s, txt);
+    if (tw > 0 && max_w > 0.0f && (float)tw > max_w)
+        s = s * max_w / (float)tw;
+    vita2d_pgf_draw_text(g_pgf, (int)x, (int)y_base, col, s, txt);
+}
+
+static void draw_fitted_centered(float x, float y_base, float w, uint32_t col, float scale, const char *txt)
+{
+    if (!g_pgf || !txt || !txt[0])
+        return;
+    float s = scale;
+    float avail = w - 6.0f;
+    int tw = vita2d_pgf_text_width(g_pgf, s, txt);
+    if (tw > 0 && avail > 4.0f && (float)tw > avail) {
+        s = s * avail / (float)tw;
+        tw = vita2d_pgf_text_width(g_pgf, s, txt);
+    }
+    vita2d_pgf_draw_text(g_pgf, (int)(x + (w - (float)tw) * 0.5f), (int)y_base, col, s, txt);
+}
+
+static float draw_fitted_right(float right_x, float y_base, float max_w, uint32_t col, float scale, const char *txt)
+{
+    if (!g_pgf || !txt || !txt[0])
+        return 0.0f;
+    float s = scale;
+    int tw = vita2d_pgf_text_width(g_pgf, s, txt);
+    if (tw > 0 && max_w > 0.0f && (float)tw > max_w) {
+        s = s * max_w / (float)tw;
+        tw = vita2d_pgf_text_width(g_pgf, s, txt);
+    }
+    vita2d_pgf_draw_text(g_pgf, (int)(right_x - (float)tw), (int)y_base, col, s, txt);
+    return (float)tw;
+}
+
+static void draw_box(float x, float y, float w, float h, uint32_t bg, uint32_t border, uint32_t top_light)
+{
+    vita2d_draw_rectangle(x, y, w, h, bg);
+    vita2d_draw_rectangle(x, y, w, 1, top_light);
+    vita2d_draw_rectangle(x, y, 1, h, top_light);
+    vita2d_draw_rectangle(x, y + h - 1, w, 1, border);
+    vita2d_draw_rectangle(x + w - 1, y, 1, h, border);
+}
+
+static void draw_toolbar(const UiPalette *p)
+{
+    draw_box(0, 0, 960, 36, p->toolbar, p->border, p->border_light);
+    uint32_t title_col = (g_nexus_settings.theme == NEXUS_THEME_WB) ? 0xFF000000u : p->accent;
+    draw_fitted_left(8.0f, 25.0f, 152.0f, title_col, 0.90f, "AMIGANEXUS 1.01");
+
+    const char *btns[7] = {
+        nexus_tr(STR_TB_LIBRARY),
+        nexus_tr(STR_TB_HARDWARE),
+        nexus_tr(STR_TB_WHDLOAD),
+        nexus_tr(STR_TB_OPTIONS),
+        nexus_tr(STR_TB_FTP),
+        nexus_tr(STR_TB_THEME),
+        nexus_tr(STR_TB_ABOUT)
+    };
+    for (int i = 0; i < 7; i++) {
+        int active = (i == 0 && g_modal == MODAL_NONE) ||
+                     (i == 1 && g_modal == MODAL_HARDWARE) ||
+                     (i == 2 && g_modal == MODAL_WHDLOAD) ||
+                     (i == 3 && g_modal == MODAL_OPTIONS) ||
+                     (i == 4 && g_modal == MODAL_FTP) ||
+                     (i == 6 && g_modal == MODAL_ABOUT);
+        int focused = (g_focus_zone == 2 && g_tab_cursor == i);
+        uint32_t bg = focused ? p->sel_bg : (active ? p->toolbar_hi : p->toolbar_btn);
+        uint32_t tc = (focused || active) ? 0xFFFFFFFFu : ((g_nexus_settings.theme == NEXUS_THEME_WB) ? 0xFF000000u : p->text);
+        draw_box(g_tb_x[i], 5, g_tb_w[i], 26, bg, focused ? p->accent : p->border, focused ? p->accent : p->border_light);
+        draw_fitted_centered(g_tb_x[i], 23.0f, g_tb_w[i], tc, 0.74f, btns[i]);
+    }
+
+    int jit_on = g_nexus_settings.global_hw.jit_enable;
+    vita2d_draw_rectangle(766, 7, 40, 22, jit_on ? 0xFF1F9E45u : 0xFF454B54u);
+    draw_fitted_centered(766.0f, 24.0f, 40.0f, 0xFFFFFFFFu, 0.72f, "JIT");
+
+    SceDateTime dt;
+    sceRtcGetCurrentClockLocalTime(&dt);
+    int bat = scePowerGetBatteryLifePercent();
+    if (bat < 0) bat = 100;
+    char sys_info[48];
+    snprintf(sys_info, sizeof(sys_info), "%02d:%02d  %d%%", dt.hour, dt.minute, bat);
+    uint32_t sc = (g_nexus_settings.theme == NEXUS_THEME_WB) ? 0xFF000000u : p->text_dim;
+    draw_fitted_right(952.0f, 24.0f, 138.0f, sc, 0.76f, sys_info);
+}
+
+static void draw_categories(const UiPalette *p)
+{
+    draw_box(4, 40, 162, 466, p->panel, p->border, p->border_light);
+    uint32_t htc = (g_nexus_settings.theme == NEXUS_THEME_WB) ? 0xFF000000u : p->text;
+    vita2d_draw_rectangle(5, 41, 160, 22, p->header);
+    draw_fitted_left(10.0f, 58.0f, 150.0f, htc, 0.76f, nexus_tr(STR_TB_LIBRARY));
+
+    int str_ids[NEXUS_CAT_COUNT] = {
+        STR_CAT_ALL, STR_CAT_FAVORITES, STR_CAT_RECENT, STR_CAT_WHDLOAD,
+        STR_CAT_FLOPPY, STR_CAT_HDF, STR_CAT_CD, STR_CAT_UAE, STR_CAT_SYSTEMS
+    };
+    for (int i = 0; i < NEXUS_CAT_COUNT; i++) {
+        float y = 66.0f + i * 28.0f;
+        int sel = (i == g_category);
+        if (sel)
+            vita2d_draw_rectangle(6, y, 158, 25, p->sel_bg);
+        uint32_t tc = sel ? p->sel_txt : p->text;
+        char cnt[16];
+        snprintf(cnt, sizeof(cnt), "%d", count_category(i));
+        float cw = draw_fitted_right(158.0f, y + 19.0f, 36.0f, sel ? p->sel_txt : p->text_dim, 0.72f, cnt);
+        draw_fitted_left(10.0f, y + 19.0f, 140.0f - cw, tc, 0.78f, nexus_tr(str_ids[i]));
+    }
+
+    draw_box(10, 326, 150, 174, p->panel_alt, p->border, p->border_light);
+    draw_fitted_left(16.0f, 347.0f, 138.0f, p->accent, 0.74f, "SYSTEM AUDIT");
+    char buf[48];
+    snprintf(buf, sizeof(buf), "ROMs: %d", g_nexus_kick_count);
+    draw_fitted_left(16.0f, 373.0f, 138.0f, g_nexus_kick_count > 0 ? p->ok : p->bad, 0.74f, buf);
+    snprintf(buf, sizeof(buf), "WHD: %s", nexus_whdload_has_sys() ? nexus_tr(STR_READY) : nexus_tr(STR_MISSING));
+    draw_fitted_left(16.0f, 397.0f, 138.0f, nexus_whdload_has_sys() ? p->ok : p->bad, 0.72f, buf);
+    snprintf(buf, sizeof(buf), "RTB: %s", nexus_whdload_has_skick() ? nexus_tr(STR_READY) : nexus_tr(STR_MISSING));
+    draw_fitted_left(16.0f, 421.0f, 138.0f, nexus_whdload_has_skick() ? p->ok : p->bad, 0.72f, buf);
+    snprintf(buf, sizeof(buf), "JIT: %s", g_nexus_settings.global_hw.jit_enable ? "ARM 8MB" : "OFF");
+    draw_fitted_left(16.0f, 445.0f, 138.0f, p->text, 0.72f, buf);
+    snprintf(buf, sizeof(buf), "IPF: SPS Static");
+    draw_fitted_left(16.0f, 469.0f, 138.0f, p->ok, 0.72f, buf);
+}
+
+static void draw_game_list(const UiPalette *p)
+{
+    draw_box(170, 40, 522, 466, p->panel, p->border, p->border_light);
+    vita2d_draw_rectangle(171, 41, 520, 22, p->header);
+    uint32_t htc = (g_nexus_settings.theme == NEXUS_THEME_WB) ? 0xFF000000u : p->text;
+    draw_fitted_left(178.0f, 58.0f, 140.0f, htc, 0.76f, nexus_tr(STR_COL_TITLE));
+    draw_fitted_centered(526.0f, 58.0f, 56.0f, htc, 0.74f, nexus_tr(STR_COL_FMT));
+    draw_fitted_centered(586.0f, 58.0f, 52.0f, htc, 0.74f, nexus_tr(STR_COL_DISKS));
+    draw_fitted_centered(640.0f, 58.0f, 46.0f, htc, 0.74f, nexus_tr(STR_COL_FAV));
+
+    if (g_search[0]) {
+        char st[96];
+        snprintf(st, sizeof(st), "[%s]", g_search);
+        int title_w = g_pgf ? vita2d_pgf_text_width(g_pgf, 0.76f, nexus_tr(STR_COL_TITLE)) : 60;
+        float avail = 520.0f - (184.0f + (float)title_w);
+        if (avail > 40.0f)
+            draw_fitted_right(520.0f, 58.0f, avail, p->accent, 0.68f, st);
+    }
+
+    vita2d_draw_rectangle(172, 64, 518, 22, p->panel_alt);
+    for (int a = 0; a < 28; a++) {
+        float ax = (a == 0) ? 172.0f : (a == 1 ? 204.0f : 222.0f + (a - 2) * 18.0f);
+        float aw = (a == 0) ? 31.0f : 17.0f;
+        int is_filt = (a == g_az_filter);
+        int is_foc = (g_focus_zone == 1 && a == g_az_cursor);
+        if (is_filt || is_foc) {
+            vita2d_draw_rectangle(ax, 65, aw, 20, is_foc ? p->accent : p->sel_bg);
+        }
+        char lbl[8];
+        if (a == 0) snprintf(lbl, sizeof(lbl), "ALL");
+        else if (a == 1) snprintf(lbl, sizeof(lbl), "#");
+        else snprintf(lbl, sizeof(lbl), "%c", 'A' + a - 2);
+        uint32_t lc = (is_filt || is_foc) ? 0xFFFFFFFFu : p->text_dim;
+        draw_fitted_centered(ax, 80.0f, aw, lc, 0.64f, lbl);
+    }
+
+    if (g_filtered_count == 0) {
+        draw_fitted_left(194.0f, 136.0f, 470.0f, p->text_dim, 0.84f, nexus_tr(STR_NO_GAMES));
+        return;
+    }
+
+    for (int r = 0; r < VISIBLE_ROWS; r++) {
+        int idx = g_scroll + r;
+        if (idx >= g_filtered_count)
+            break;
+        NexusGameEntry *g = &g_nexus_games[g_filtered[idx]];
+        float y = 90.0f + r * 26.5f;
+        int is_sel = (g_focus_zone == 0 && idx == g_sel);
+        uint32_t bg = is_sel ? p->sel_bg : ((r & 1) ? p->row_b : p->row_a);
+        vita2d_draw_rectangle(172, y, 506, 25.0f, bg);
+
+        char tbuf[128];
+        fit_truncate_text(g->title, tbuf, sizeof(tbuf), 0.78f, 340.0f);
+        uint32_t tc = is_sel ? p->sel_txt : p->text;
+        vita2d_pgf_draw_text(g_pgf, 178, (int)(y + 18), tc, 0.78f, tbuf);
+
+        uint32_t fcol = nexus_format_color(g->format);
+        vita2d_draw_rectangle(528, y + 3, 52, 19, fcol);
+        const char *tag = nexus_format_tag(g->format);
+        draw_fitted_centered(528.0f, y + 17.0f, 52.0f, 0xFFFFFFFFu, 0.66f, tag);
+
+        if (g->disk_count > 1) {
+            char dtxt[12];
+            snprintf(dtxt, sizeof(dtxt), "%dD", g->disk_count);
+            draw_fitted_centered(586.0f, y + 18.0f, 52.0f, tc, 0.74f, dtxt);
+        }
+        if (g->is_favorite) {
+            draw_fitted_centered(640.0f, y + 19.0f, 46.0f, is_sel ? p->sel_txt : 0xFF33D7FFu, 0.88f, "*");
+        }
+    }
+
+    if (g_filtered_count > VISIBLE_ROWS) {
+        float bar_h = 396.0f;
+        float thumb_h = bar_h * (float)VISIBLE_ROWS / (float)g_filtered_count;
+        if (thumb_h < 22.0f) thumb_h = 22.0f;
+        float max_scr = (float)(g_filtered_count - VISIBLE_ROWS);
+        float thumb_y = 90.0f + (bar_h - thumb_h) * ((float)g_scroll / max_scr);
+        vita2d_draw_rectangle(680, 90, 9, bar_h, p->panel_alt);
+        vita2d_draw_rectangle(680, thumb_y, 9, thumb_h, p->accent);
+    }
+}
+
+static void draw_inspector(const UiPalette *p)
+{
+    draw_box(696, 40, 260, 466, p->panel, p->border, p->border_light);
+    vita2d_draw_rectangle(697, 41, 258, 22, p->header);
+    uint32_t htc = (g_nexus_settings.theme == NEXUS_THEME_WB) ? 0xFF000000u : p->text;
+    draw_fitted_left(704.0f, 58.0f, 244.0f, htc, 0.74f, "PREVIEW & AUDIT");
+
+    if (g_filtered_count == 0) {
+        return;
+    }
+
+    NexusGameEntry *g = &g_nexus_games[g_filtered[g_sel]];
+
+    draw_box(706, 68, 240, 166, 0xFF0D0E12u, p->border, p->border_light);
+    if (g_cover_tex) {
+        float tw = (float)vita2d_texture_get_width(g_cover_tex);
+        float th = (float)vita2d_texture_get_height(g_cover_tex);
+        float sx = 236.0f / tw;
+        float sy = 162.0f / th;
+        float sc = sx < sy ? sx : sy;
+        float dw = tw * sc;
+        float dh = th * sc;
+        vita2d_draw_texture_scale(g_cover_tex, 708.0f + (236.0f - dw) * 0.5f, 70.0f + (162.0f - dh) * 0.5f, sc, sc);
+    } else {
+        draw_fitted_centered(706.0f, 156.0f, 240.0f, 0xFF7D8590u, 0.82f, nexus_tr(STR_COVER_NONE));
+    }
+
+    draw_box(706, 240, 240, 28, p->toolbar_btn, p->border, p->border_light);
+    draw_fitted_centered(706.0f, 259.0f, 240.0f, p->text, 0.74f, nexus_tr(STR_DOWNLOAD_COVER));
+
+    NexusHardwareCfg hw;
+    if (!nexus_load_game_profile(g->clean_key, &hw)) {
+        nexus_hw_apply_preset(&hw, g->preset_hint);
+        if (g->format == NEXUS_FMT_WHDLOAD || g->format == NEXUS_FMT_HDF) {
+            hw.jit_enable = g_nexus_settings.global_hw.jit_enable;
+            hw.z3_mb = g_nexus_settings.global_hw.z3_mb;
+            hw.rtg_mb = g_nexus_settings.global_hw.rtg_mb;
+        }
+    }
+
+    char line[128];
+    float y = 288.0f;
+    fit_truncate_text(g->title, line, sizeof(line), 0.80f, 236.0f);
+    vita2d_pgf_draw_text(g_pgf, 708, (int)y, p->accent, 0.80f, line); y += 24.0f;
+
+    snprintf(line, sizeof(line), "%s: %s", nexus_tr(STR_AUDIT_PROFILE), nexus_format_tag(g->format));
+    draw_fitted_left(708.0f, y, 236.0f, p->text, 0.72f, line); y += 21.0f;
+
+    snprintf(line, sizeof(line), "%s: %d %s", nexus_tr(STR_AUDIT_CPU), hw.cpu_model, hw.jit_enable ? "JIT" : "");
+    draw_fitted_left(708.0f, y, 236.0f, p->text, 0.72f, line); y += 21.0f;
+
+    snprintf(line, sizeof(line), "%s: %dK C / %dM Z3 / %dM RTG", nexus_tr(STR_AUDIT_RAM), hw.chip_kb, hw.z3_mb, hw.rtg_mb);
+    draw_fitted_left(708.0f, y, 236.0f, p->text_dim, 0.68f, line); y += 21.0f;
+
+    int kick_ok = nexus_kick_ok_for_game(g, &hw);
+    snprintf(line, sizeof(line), "%s: %s", nexus_tr(STR_AUDIT_KICK), kick_ok ? nexus_tr(STR_READY) : nexus_tr(STR_MISSING));
+    draw_fitted_left(708.0f, y, 236.0f, kick_ok ? p->ok : p->bad, 0.72f, line); y += 21.0f;
+
+    if (g->format == NEXUS_FMT_WHDLOAD) {
+        int whd_ok = nexus_whdload_has_sys() && nexus_whdload_has_skick();
+        snprintf(line, sizeof(line), "%s: %s", nexus_tr(STR_AUDIT_WHD), whd_ok ? nexus_tr(STR_READY) : nexus_tr(STR_MISSING));
+        draw_fitted_left(708.0f, y, 236.0f, whd_ok ? p->ok : p->bad, 0.72f, line); y += 21.0f;
+    } else if (g->format == NEXUS_FMT_HDF) {
+        snprintf(line, sizeof(line), "HDF: %s", g->is_rdb_hdf ? "RDB Auto" : "Single-Part");
+        draw_fitted_left(708.0f, y, 236.0f, p->ok, 0.72f, line); y += 21.0f;
+    } else if (g->format == NEXUS_FMT_IPF) {
+        draw_fitted_left(708.0f, y, 236.0f, p->ok, 0.72f, "IPF: SPS CAPSImg Ready");
+        y += 21.0f;
+    }
+
+    if (g->has_profile && y <= 446.0f) {
+        draw_fitted_left(708.0f, y, 236.0f, p->accent, 0.68f, "Profilo personalizzato attivo");
+    }
+
+    draw_box(706, 460, 240, 38, p->sel_bg, p->border, p->border_light);
+    draw_fitted_centered(706.0f, 486.0f, 240.0f, p->sel_txt, 0.94f, nexus_tr(STR_PLAY));
+}
+
+static void draw_bottom_bar(const UiPalette *p)
+{
+    draw_box(0, 510, 960, 34, p->toolbar, p->border, p->border_light);
+    uint32_t tc = (g_nexus_settings.theme == NEXUS_THEME_WB) ? 0xFF000000u : p->text;
+    float x = 8.0f;
+    float y = 518.0f;
+    x = nexus_draw_ps_hint(g_pgf, x, y, NEXUS_PS_CROSS, nexus_tr(STR_PLAY), tc, 0.70f);
+    x = nexus_draw_ps_hint(g_pgf, x - 5.0f, y, NEXUS_PS_SQUARE, nexus_tr(STR_FAVORITE), tc, 0.70f);
+    x = nexus_draw_ps_hint(g_pgf, x - 5.0f, y, NEXUS_PS_TRIANGLE, "Cover", tc, 0.70f);
+    x = nexus_draw_ps_hint(g_pgf, x - 5.0f, y, NEXUS_PS_CIRCLE, nexus_tr(STR_TB_OPTIONS), tc, 0.70f);
+    x = nexus_draw_ps_hint(g_pgf, x - 5.0f, y, NEXUS_PS_DPAD, "A-Z", tc, 0.70f);
+    x = nexus_draw_ps_hint(g_pgf, x - 5.0f, y, NEXUS_PS_L, "", tc, 0.70f);
+    x = nexus_draw_ps_hint(g_pgf, x - 13.0f, y, NEXUS_PS_R, "Cat", tc, 0.70f);
+    x = nexus_draw_ps_hint(g_pgf, x - 5.0f, y, NEXUS_PS_SELECT, "Cerca", tc, 0.70f);
+    nexus_draw_ps_hint(g_pgf, x - 5.0f, y, NEXUS_PS_START, nexus_tr(STR_TB_ABOUT), tc, 0.70f);
+}
+
+static void draw_modal_shell(const UiPalette *p, const char *title, float x, float y, float w, float h)
+{
+    vita2d_draw_rectangle(0, 0, 960, 544, 0x99000000u);
+    draw_box(x, y, w, h, p->modal_bg, p->border, p->border_light);
+    vita2d_draw_rectangle(x + 1, y + 1, w - 2, 34, p->modal_hdr);
+    uint32_t tc = (g_nexus_settings.theme == NEXUS_THEME_WB) ? 0xFF000000u : 0xFFFFFFFFu;
+    draw_fitted_left(x + 14.0f, y + 25.0f, w - 28.0f, tc, 0.90f, title);
+}
+
+static void draw_hw_modal(const UiPalette *p)
+{
+    draw_modal_shell(p, nexus_tr(STR_HW_TITLE), 110, 46, 740, 452);
+
+    const char *labels[28] = {
+        nexus_tr(STR_HW_PRESET), nexus_tr(STR_HW_CPU), nexus_tr(STR_HW_FPU),
+        nexus_tr(STR_HW_JIT), nexus_tr(STR_HW_CHIPSET), nexus_tr(STR_HW_VIDEO),
+        nexus_tr(STR_HW_CHIP_RAM), nexus_tr(STR_HW_SLOW_RAM), nexus_tr(STR_HW_FAST_RAM),
+        nexus_tr(STR_HW_Z3_RAM), nexus_tr(STR_HW_RTG_RAM), nexus_tr(STR_HW_FAST_COPPER),
+        nexus_tr(STR_HW_IMMEDIATE_BLIT), nexus_tr(STR_HW_LINEDOUBLE), nexus_tr(STR_HW_BSDSOCKET),
+        nexus_tr(STR_HW_SOUND_STEREO), nexus_tr(STR_HW_SOUND_FILTER), nexus_tr(STR_HW_SOUND_INTERP),
+        nexus_tr(STR_HW_FLOPPY_SPEED), nexus_tr(STR_HW_DF1_ENABLE),
+        "Control Preset", nexus_tr(STR_OPT_UP_JUMP), nexus_tr(STR_OPT_FIRE1), nexus_tr(STR_OPT_FIRE2),
+        nexus_tr(STR_HW_KICK_OVERRIDE),
+        nexus_tr(STR_HW_SAVE_GAME), nexus_tr(STR_HW_SAVE_GLOBAL), nexus_tr(STR_HW_CLEAR_GAME)
+    };
+    static const char *const cs_names[] = { "OCS", "ECS", "AGA" };
+    static const char *const sf_names[] = { "OFF", "A500", "A1200" };
+    static const char *const si_names[] = { "None", "Anti", "Sinc", "RH" };
+
+    for (int r = 0; r < MODAL_VIS_ROWS; r++) {
+        int idx = g_modal_scroll + r;
+        if (idx >= 28) break;
+        float y = 88.0f + r * 33.0f;
+        int sel = (idx == g_modal_sel);
+        if (sel) vita2d_draw_rectangle(124, y, 712, 30, p->sel_bg);
+        uint32_t tc = sel ? p->sel_txt : p->text;
+
+        char val[128] = "";
+        switch (idx) {
+        case 0: snprintf(val, sizeof(val), "%s", nexus_preset_name(g_edit_hw.preset)); break;
+        case 1: snprintf(val, sizeof(val), "%d", g_edit_hw.cpu_model); break;
+        case 2: snprintf(val, sizeof(val), "%d", g_edit_hw.fpu_model); break;
+        case 3: snprintf(val, sizeof(val), "%s", g_edit_hw.jit_enable ? "ON (8MB)" : "OFF"); break;
+        case 4: snprintf(val, sizeof(val), "%s", cs_names[g_edit_hw.chipset % 3]); break;
+        case 5: snprintf(val, sizeof(val), "%s", g_edit_hw.ntsc ? "NTSC 60Hz" : "PAL 50Hz"); break;
+        case 6: snprintf(val, sizeof(val), "%d KB", g_edit_hw.chip_kb); break;
+        case 7: snprintf(val, sizeof(val), "%d KB", g_edit_hw.bogo_kb); break;
+        case 8: snprintf(val, sizeof(val), "%d MB", g_edit_hw.fast_mb); break;
+        case 9: snprintf(val, sizeof(val), "%d MB", g_edit_hw.z3_mb); break;
+        case 10: snprintf(val, sizeof(val), "%d MB", g_edit_hw.rtg_mb); break;
+        case 11: snprintf(val, sizeof(val), "%s", g_edit_hw.fast_copper ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 12: snprintf(val, sizeof(val), "%s", g_edit_hw.immediate_blits ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 13: snprintf(val, sizeof(val), "%s", g_edit_hw.line_doubling ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 14: snprintf(val, sizeof(val), "%s", g_edit_hw.bsdsocket ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 15: snprintf(val, sizeof(val), "%s", g_edit_hw.sound_stereo ? "Stereo" : "Mono"); break;
+        case 16: snprintf(val, sizeof(val), "%s", sf_names[g_edit_hw.sound_filter % 3]); break;
+        case 17: snprintf(val, sizeof(val), "%s", si_names[g_edit_hw.sound_interp % 4]); break;
+        case 18: snprintf(val, sizeof(val), "%d%%", g_edit_hw.floppy_speed); break;
+        case 19: snprintf(val, sizeof(val), "%s", g_edit_hw.df1_enable ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 20:
+            if (g_edit_hw.map_fire1 < 0 && g_edit_hw.map_up_jump < 0 && g_edit_hw.map_fire2 < 0)
+                snprintf(val, sizeof(val), "Global");
+            else {
+                int pr = nexus_detect_ctrl_preset(
+                    g_edit_hw.map_fire1 >= 0 ? g_edit_hw.map_fire1 : g_nexus_settings.map_fire1,
+                    g_edit_hw.map_fire2 >= 0 ? g_edit_hw.map_fire2 : g_nexus_settings.map_fire2,
+                    g_edit_hw.map_up_jump >= 0 ? g_edit_hw.map_up_jump : g_nexus_settings.map_up_jump,
+                    g_edit_hw.map_space >= 0 ? g_edit_hw.map_space : g_nexus_settings.map_space);
+                snprintf(val, sizeof(val), "%s", ctrl_preset_label(pr));
+            }
+            break;
+        case 21: snprintf(val, sizeof(val), "%s", btn_name(g_edit_hw.map_up_jump)); break;
+        case 22: snprintf(val, sizeof(val), "%s", btn_name(g_edit_hw.map_fire1)); break;
+        case 23: snprintf(val, sizeof(val), "%s", btn_name(g_edit_hw.map_fire2)); break;
+        case 24: snprintf(val, sizeof(val), "%s", g_edit_hw.kick_override[0] ? g_edit_hw.kick_override : nexus_tr(STR_AUTO)); break;
+        default: snprintf(val, sizeof(val), ">>>"); break;
+        }
+        float vw = draw_fitted_right(824.0f, y + 21.0f, 300.0f, tc, 0.78f, val);
+        char lbuf[128];
+        fit_truncate_text(labels[idx], lbuf, sizeof(lbuf), 0.80f, 824.0f - vw - 20.0f - 134.0f);
+        vita2d_pgf_draw_text(g_pgf, 134, (int)(y + 21), tc, 0.80f, lbuf);
+    }
+
+    float hx = 130.0f;
+    hx = nexus_draw_ps_hint(g_pgf, hx, 464, NEXUS_PS_DPAD, "Nav", p->text, 0.74f);
+    hx = nexus_draw_ps_hint(g_pgf, hx, 464, NEXUS_PS_CROSS, nexus_tr(STR_APPLY), p->text, 0.74f);
+    nexus_draw_ps_hint(g_pgf, hx, 464, NEXUS_PS_CIRCLE, nexus_tr(STR_CLOSE), p->text, 0.74f);
+}
+
+static void draw_opt_modal(const UiPalette *p)
+{
+    draw_modal_shell(p, nexus_tr(STR_OPT_TITLE), 110, 46, 740, 452);
+
+    const char *labels[22] = {
+        nexus_tr(STR_OPT_LANGUAGE), nexus_tr(STR_OPT_THEME), nexus_tr(STR_OPT_PICTURE),
+        nexus_tr(STR_OPT_FILTER), nexus_tr(STR_OPT_SCANLINES), nexus_tr(STR_OPT_LEDS),
+        nexus_tr(STR_OPT_FPS), nexus_tr(STR_OPT_FLOPPY_SOUND), nexus_tr(STR_OPT_TURBO_MODE),
+        nexus_tr(STR_OPT_TOUCH_MOUSE), nexus_tr(STR_OPT_JOY_SWAP), nexus_tr(STR_OPT_VKBD_THEME),
+        nexus_tr(STR_OPT_VKBD_LANG), "Control Preset",
+        nexus_tr(STR_OPT_FIRE1), nexus_tr(STR_OPT_FIRE2),
+        nexus_tr(STR_OPT_UP_JUMP), nexus_tr(STR_OPT_SPACE_BTN), nexus_tr(STR_OPT_CUSTOM_DIR),
+        nexus_tr(STR_OPT_KICK_DIR), nexus_tr(STR_OPT_RESCAN), nexus_tr(STR_OPT_QUIT_LIVEAREA)
+    };
+    for (int r = 0; r < MODAL_VIS_ROWS; r++) {
+        int idx = g_modal_scroll + r;
+        if (idx >= 22) break;
+        float y = 88.0f + r * 33.0f;
+        int sel = (idx == g_modal_sel);
+        if (sel) vita2d_draw_rectangle(124, y, 712, 30, p->sel_bg);
+        uint32_t tc = sel ? p->sel_txt : p->text;
+
+        char val[128] = "";
+        switch (idx) {
+        case 0: snprintf(val, sizeof(val), "%s", nexus_lang_name(g_nexus_settings.language)); break;
+        case 1: snprintf(val, sizeof(val), "%s", nexus_tr(STR_THEME_DARK + g_nexus_settings.theme)); break;
+        case 2: snprintf(val, sizeof(val), "%s", nexus_tr(STR_PIC_AUTO43 + g_nexus_settings.picture_mode)); break;
+        case 3: snprintf(val, sizeof(val), "%s", nexus_tr(STR_FILT_SHARP + g_nexus_settings.filter_mode)); break;
+        case 4: snprintf(val, sizeof(val), "%s", nexus_tr(STR_SCAN_OFF + g_nexus_settings.scanlines)); break;
+        case 5: snprintf(val, sizeof(val), "%s", g_nexus_settings.show_leds ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 6: snprintf(val, sizeof(val), "%s", g_nexus_settings.show_fps ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 7: snprintf(val, sizeof(val), "%s", g_nexus_settings.floppy_sound ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 8: snprintf(val, sizeof(val), "%s", g_nexus_settings.turbo_default ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 9: snprintf(val, sizeof(val), "%s", g_nexus_settings.touch_mouse ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 10: snprintf(val, sizeof(val), "%s", g_nexus_settings.joy_swap ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 11: snprintf(val, sizeof(val), "%s", nexus_tr(STR_VKBD_THEME_A500 + g_nexus_settings.vkbd_theme)); break;
+        case 12: snprintf(val, sizeof(val), "%s", nexus_lang_name(g_nexus_settings.vkbd_lang)); break;
+        case 13: {
+            int pr = nexus_detect_ctrl_preset(g_nexus_settings.map_fire1, g_nexus_settings.map_fire2, g_nexus_settings.map_up_jump, g_nexus_settings.map_space);
+            snprintf(val, sizeof(val), "%s", ctrl_preset_label(pr));
+            break;
+        }
+        case 14: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_fire1)); break;
+        case 15: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_fire2)); break;
+        case 16: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_up_jump)); break;
+        case 17: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_space)); break;
+        case 18: snprintf(val, sizeof(val), "%s", g_nexus_settings.custom_games_dir); break;
+        case 19: snprintf(val, sizeof(val), "%s", g_nexus_settings.custom_kick_dir); break;
+        default: snprintf(val, sizeof(val), ">>>"); break;
+        }
+        float vw = draw_fitted_right(824.0f, y + 21.0f, 300.0f, tc, 0.78f, val);
+        char lbuf[128];
+        fit_truncate_text(labels[idx], lbuf, sizeof(lbuf), 0.80f, 824.0f - vw - 20.0f - 134.0f);
+        vita2d_pgf_draw_text(g_pgf, 134, (int)(y + 21), tc, 0.80f, lbuf);
+    }
+
+    float hx = 130.0f;
+    hx = nexus_draw_ps_hint(g_pgf, hx, 464, NEXUS_PS_DPAD, "Nav", p->text, 0.74f);
+    hx = nexus_draw_ps_hint(g_pgf, hx, 464, NEXUS_PS_CROSS, nexus_tr(STR_APPLY), p->text, 0.74f);
+    nexus_draw_ps_hint(g_pgf, hx, 464, NEXUS_PS_CIRCLE, nexus_tr(STR_CLOSE), p->text, 0.74f);
+}
+
+static void draw_whd_modal(const UiPalette *p)
+{
+    draw_modal_shell(p, nexus_tr(STR_WHD_TITLE), 150, 96, 660, 352);
+    draw_fitted_left(174.0f, 152.0f, 612.0f, p->text_dim, 0.78f, nexus_tr(STR_WHD_DESC));
+
+    char s1[96], s2[96];
+    snprintf(s1, sizeof(s1), "%s: %s", nexus_tr(STR_WHD_STATUS_SYS), nexus_whdload_has_sys() ? nexus_tr(STR_READY) : nexus_tr(STR_MISSING));
+    snprintf(s2, sizeof(s2), "%s: %s", nexus_tr(STR_WHD_STATUS_SKICK), nexus_whdload_has_skick() ? nexus_tr(STR_READY) : nexus_tr(STR_MISSING));
+    draw_fitted_left(174.0f, 184.0f, 612.0f, nexus_whdload_has_sys() ? p->ok : p->bad, 0.82f, s1);
+    draw_fitted_left(174.0f, 212.0f, 612.0f, nexus_whdload_has_skick() ? p->ok : p->bad, 0.82f, s2);
+
+    const char *btns[4] = {
+        nexus_tr(STR_WHD_DL_ALL),
+        nexus_tr(STR_WHD_DL_WHD),
+        nexus_tr(STR_WHD_DL_SKICK),
+        g_dl_running ? nexus_tr(STR_CANCEL) : nexus_tr(STR_CLOSE)
+    };
+    for (int i = 0; i < 4; i++) {
+        float y = 238.0f + i * 37.0f;
+        int sel = (i == g_modal_sel);
+        draw_box(174, y, 612, 32, sel ? p->sel_bg : p->toolbar_btn, p->border, p->border_light);
+        draw_fitted_left(192.0f, y + 22.0f, 578.0f, sel ? p->sel_txt : p->text, 0.82f, btns[i]);
+    }
+
+    if (g_dl_running) {
+        vita2d_draw_rectangle(174, 394, 612, 18, 0xFF101318u);
+        int bw = (g_dl_pct > 0 && g_dl_pct <= 100) ? (612 * g_dl_pct / 100) : 96;
+        vita2d_draw_rectangle(174, 394, (float)bw, 18, 0xFF22BBFFu);
+        char prog[128];
+        snprintf(prog, sizeof(prog), "%s  %d/%d KB (%d%%)", g_dl_stage, (int)g_dl_done_kb, (int)g_dl_tot_kb, (int)g_dl_pct);
+        draw_fitted_left(174.0f, 430.0f, 612.0f, p->text, 0.74f, prog);
+    }
+}
+
+static void draw_ftp_modal(const UiPalette *p)
+{
+    draw_modal_shell(p, nexus_tr(STR_FTP_TITLE), 190, 126, 580, 290);
+    draw_fitted_left(214.0f, 186.0f, 532.0f, p->text_dim, 0.80f, nexus_tr(STR_FTP_DESC));
+    int run = nexus_ftp_is_running();
+    draw_fitted_left(214.0f, 224.0f, 532.0f, run ? p->ok : p->text, 0.92f, run ? nexus_tr(STR_FTP_RUNNING) : nexus_tr(STR_FTP_STOPPED));
+    if (nexus_ftp_status()[0]) {
+        draw_fitted_left(214.0f, 258.0f, 532.0f, p->accent, 0.88f, nexus_ftp_status());
+    }
+    draw_box(214, 292, 532, 42, p->sel_bg, p->border, p->border_light);
+    const char *bl = run ? nexus_tr(STR_FTP_STOP) : nexus_tr(STR_FTP_START);
+    draw_fitted_centered(214.0f, 320.0f, 532.0f, p->sel_txt, 0.92f, bl);
+
+    float hx = 214.0f;
+    hx = nexus_draw_ps_hint(g_pgf, hx, 366, NEXUS_PS_CROSS, bl, p->text, 0.74f);
+    nexus_draw_ps_hint(g_pgf, hx, 366, NEXUS_PS_CIRCLE, nexus_tr(STR_CLOSE), p->text, 0.74f);
+}
+
+static void draw_about_modal(const UiPalette *p, uint32_t now_ms)
+{
+    draw_modal_shell(p, nexus_tr(STR_ABOUT_TITLE), 70, 36, 820, 472);
+
+    g_about_boing_idx ^= 1;
+    if (g_about_boing_tex[g_about_boing_idx]) {
+        float ang = (float)(now_ms % 3600u) * 0.001745f;
+        nexus_draw_boing_ball_3d(g_about_boing_tex[g_about_boing_idx], 128.0f, 98.0f, 24.0f, 0.36f, ang);
+    }
+    vita2d_pgf_draw_text(g_pgf, 166, 95, p->accent, 1.02f, "AMIGANEXUS 1.01");
+    vita2d_pgf_draw_text(g_pgf, 166, 117, p->text_dim, 0.76f, "COMMODORE AMIGA LAUNCHER FOR PLAYSTATION VITA");
+    vita2d_draw_rectangle(90, 132, 780, 1, p->border_light);
+
+    const char *rows[22] = {
+        nexus_tr(STR_ABOUT_LINE1),
+        nexus_tr(STR_ABOUT_LINE2),
+        nexus_tr(STR_ABOUT_LINE3),
+        "Amiga Vision Inspiration & AmigaNexus UI Concept: theheroGAC",
+        "Auto-Screen Crop & ARM JIT Reference: radi7777 (VitaUAE-HD)",
+        "Emulator Core: uae4arm / uae4arm-rpi (TomB, Chips-fr, r-type)",
+        "Original UAE4ALL / UAE4ALL2: Chui, john4p, TomB, notaz",
+        "UAE & WinUAE Core Authors: Bernd Schmidt, Toni Wilen",
+        "UAE4ALL Contributors: Pickle, smoku, AnotherGuest, Anonymous engineer",
+        "UAE4ALL Contributors: finkel, Lubomyr, pelya",
+        "Original Vita Port & SDL-Vita: Cpasjuste",
+        "UAE4ALL2 Vita / Switch Improvements: rsn8887 (github.com/rsn8887/uae4all2)",
+        "UAE4ALL2-HD Vita Menu, WHDLoad, CD32 & HDF: theheroGAC",
+        "Virtual Keyboard, Themes & Fonts: ScHlAuChi, wronghands, CrashMidnick",
+        "Vita2D, FTP & Shaders: Xerpi, frangarCJ",
+        "Shaders & Filters: Timothy Lottes, Hyllian, Andrea Mazzoleni, Gigaherz",
+        "Toolchain & Core: The VitaSDK Team, libretro",
+        "WHDLoad System & Kickstart Tables: Bert Jahn (Wepl), Aminet",
+        "IPF Preservation & Archive Libs: SPS (CAPSImg), libcurl, libarchive",
+        "In Tribute to Amiga Hardware Creators: Jay Miner, Dave Needle, RJ Mical",
+        nexus_tr(STR_ABOUT_LINE9),
+        nexus_tr(STR_ABOUT_LINE11)
+    };
+    const int total = 22;
+    const float line_h = 28.0f;
+    float base_y = 164.0f - g_about_scroll_px;
+
+    for (int i = 0; i < total; i++) {
+        float ly = base_y + (float)i * line_h;
+        if (ly < 152.0f || ly > 442.0f)
+            continue;
+        uint32_t col = p->text;
+        if (i == 0 || i == 3) col = p->accent;
+        else if (i == 1 || i == 4 || i == 12 || i == 19 || i == 21) col = p->ok;
+        else if (i >= 5 && i <= 18) col = 0xFFE6EDF3u;
+        draw_fitted_left(102.0f, ly, 750.0f, col, (i == 0) ? 0.84f : 0.76f, rows[i]);
+    }
+
+    vita2d_draw_rectangle(866, 144, 6, 304, p->panel);
+    float thumb_h = 48.0f;
+    float frac = g_about_scroll_px / 520.0f;
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    vita2d_draw_rectangle(866, 144.0f + (304.0f - thumb_h) * frac, 6, thumb_h, p->accent);
+
+    float hx = 96.0f;
+    hx = nexus_draw_ps_hint(g_pgf, hx, 464, NEXUS_PS_CROSS, nexus_tr(STR_CLOSE), p->text, 0.74f);
+    hx = nexus_draw_ps_hint(g_pgf, hx, 464, NEXUS_PS_DPAD, "Scroll", p->text, 0.74f);
+    hx = nexus_draw_ps_hint(g_pgf, hx, 464, NEXUS_PS_SQUARE, g_about_paused ? "Resume" : "Pause", p->text, 0.74f);
+    hx = nexus_draw_ps_hint(g_pgf, hx, 464, NEXUS_PS_L, "-Page", p->text, 0.72f);
+    nexus_draw_ps_hint(g_pgf, hx, 464, NEXUS_PS_R, "+Page", p->text, 0.72f);
+}
+
+static void draw_browser_modal(const UiPalette *p)
+{
+    draw_modal_shell(p, g_br_dir, 110, 46, 740, 452);
+    for (int r = 0; r < MODAL_VIS_ROWS; r++) {
+        int idx = g_modal_scroll + r;
+        if (idx >= g_br_count) break;
+        float y = 88.0f + r * 33.0f;
+        int sel = (idx == g_modal_sel);
+        if (sel) vita2d_draw_rectangle(124, y, 712, 30, p->sel_bg);
+        char raw[256];
+        snprintf(raw, sizeof(raw), g_br_is_dir[idx] ? "[DIR] %s" : "      %s", g_br_items[idx]);
+        char line[256];
+        fit_truncate_text(raw, line, sizeof(line), 0.80f, 690.0f);
+        vita2d_pgf_draw_text(g_pgf, 134, (int)(y + 21), sel ? p->sel_txt : p->text, 0.80f, line);
+    }
+    float hx = 130.0f;
+    hx = nexus_draw_ps_hint(g_pgf, hx, 464, NEXUS_PS_CROSS, "OK", p->text, 0.74f);
+    if (g_br_target == 1 || g_br_target == 2)
+        hx = nexus_draw_ps_hint(g_pgf, hx, 464, NEXUS_PS_SQUARE, nexus_tr(STR_APPLY), p->text, 0.74f);
+    nexus_draw_ps_hint(g_pgf, hx, 464, NEXUS_PS_CIRCLE, nexus_tr(STR_BACK), p->text, 0.74f);
+}
+
+void nexus_ui_draw(uint32_t now_ms)
+{
+    if (!g_pgf)
+        return;
+    UiPalette p = get_ui_palette(g_nexus_settings.theme);
+    vita2d_draw_rectangle(0, 0, 960, 544, p.bg);
+    draw_toolbar(&p);
+    draw_categories(&p);
+    draw_game_list(&p);
+    draw_inspector(&p);
+    draw_bottom_bar(&p);
+
+    if (g_modal == MODAL_HARDWARE) draw_hw_modal(&p);
+    else if (g_modal == MODAL_OPTIONS) draw_opt_modal(&p);
+    else if (g_modal == MODAL_WHDLOAD) draw_whd_modal(&p);
+    else if (g_modal == MODAL_FTP) draw_ftp_modal(&p);
+    else if (g_modal == MODAL_ABOUT) draw_about_modal(&p, now_ms);
+    else if (g_modal == MODAL_BROWSER) draw_browser_modal(&p);
+
+    if (g_toast[0] && now_ms < g_toast_until) {
+        int tw = vita2d_pgf_text_width(g_pgf, 0.78f, g_toast);
+        float bw = (float)tw + 32.0f;
+        float bx = (960.0f - bw) * 0.5f;
+        vita2d_draw_rectangle(bx, 462, bw, 32, 0xE614181Fu);
+        vita2d_draw_rectangle(bx, 462, bw, 2, p.accent);
+        vita2d_pgf_draw_text(g_pgf, (int)(bx + 16), 483, 0xFFFFFFFFu, 0.78f, g_toast);
+    }
+}
+
+int nexus_ui_slot_exists(const NexusLaunchContext *ctx, int slot)
+{
+    if (!ctx) return 0;
+    char safe[128];
+    size_t j = 0;
+    for (size_t i = 0; ctx->game.clean_key[i] && j + 1 < sizeof(safe); i++) {
+        char c = ctx->game.clean_key[i];
+        safe[j++] = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') ? c : '_';
+    }
+    safe[j] = '\0';
+    char path[NEXUS_MAX_PATH];
+    snprintf(path, sizeof(path), "%s/%s_slot%d.uss", NEXUS_SAVES_DIR, safe, slot);
+    return nexus_file_exists(path);
+}
+
+static const NexusLaunchContext *g_pause_ctx = NULL;
+
+static void pause_refresh_slots(const NexusLaunchContext *ctx)
+{
+    for (int s = 0; s < 5; s++)
+        g_pause_slot_ok[s] = nexus_ui_slot_exists(ctx, s);
+}
+
+void nexus_ui_pause_open(const NexusLaunchContext *ctx)
+{
+    g_pause_ctx = ctx;
+    g_pause_sel = 0;
+    g_pause_scroll = 0;
+    g_pause_status[0] = '\0';
+    pause_refresh_slots(ctx);
+}
+
+void nexus_ui_pause_set_status(const char *msg)
+{
+    if (msg)
+        snprintf(g_pause_status, sizeof(g_pause_status), "%s", msg);
+    if (g_pause_ctx)
+        pause_refresh_slots(g_pause_ctx);
+}
+
+static void pause_adjust_ctrl_row(int row, int dir)
+{
+    if (row == 12) {
+        int cur_f1 = g_nexus_launch.hw.map_fire1 >= 0 ? g_nexus_launch.hw.map_fire1 : g_nexus_settings.map_fire1;
+        int cur_f2 = g_nexus_launch.hw.map_fire2 >= 0 ? g_nexus_launch.hw.map_fire2 : g_nexus_settings.map_fire2;
+        int cur_uj = g_nexus_launch.hw.map_up_jump >= 0 ? g_nexus_launch.hw.map_up_jump : g_nexus_settings.map_up_jump;
+        int cur_sp = g_nexus_launch.hw.map_space >= 0 ? g_nexus_launch.hw.map_space : g_nexus_settings.map_space;
+        int cur = nexus_detect_ctrl_preset(cur_f1, cur_f2, cur_uj, cur_sp);
+        int nxt = (cur + (dir == 0 ? 1 : dir) + 3) % 3;
+        nexus_apply_ctrl_preset(&g_nexus_launch.hw.map_fire1, &g_nexus_launch.hw.map_fire2, &g_nexus_launch.hw.map_up_jump, &g_nexus_launch.hw.map_space, nxt);
+    } else if (row == 13) {
+        int cur = g_nexus_launch.hw.map_up_jump >= 0 ? g_nexus_launch.hw.map_up_jump : g_nexus_settings.map_up_jump;
+        g_nexus_launch.hw.map_up_jump = (cur + (dir == 0 ? 1 : dir) + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT;
+    } else if (row == 14) {
+        int cur = g_nexus_launch.hw.map_fire1 >= 0 ? g_nexus_launch.hw.map_fire1 : g_nexus_settings.map_fire1;
+        g_nexus_launch.hw.map_fire1 = (cur + (dir == 0 ? 1 : dir) + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT;
+    }
+    if (g_nexus_launch.game.clean_key[0])
+        nexus_save_game_profile(g_nexus_launch.game.clean_key, &g_nexus_launch.hw);
+}
+
+int nexus_ui_pause_update(uint32_t newly_pressed, uint32_t held, int touch_click, int tx, int ty, int *out_slot, const char **out_disk_path, int *out_turbo)
+{
+    (void)held;
+    (void)touch_click;
+    (void)tx;
+    (void)ty;
+    if (newly_pressed & SCE_CTRL_UP) {
+        g_pause_sel = (g_pause_sel + PAUSE_TOTAL_ROWS - 1) % PAUSE_TOTAL_ROWS;
+        if (g_pause_sel < g_pause_scroll) g_pause_scroll = g_pause_sel;
+        if (g_pause_sel >= g_pause_scroll + PAUSE_VIS_ROWS) g_pause_scroll = g_pause_sel - PAUSE_VIS_ROWS + 1;
+    }
+    if (newly_pressed & SCE_CTRL_DOWN) {
+        g_pause_sel = (g_pause_sel + 1) % PAUSE_TOTAL_ROWS;
+        if (g_pause_sel < g_pause_scroll) g_pause_scroll = g_pause_sel;
+        if (g_pause_sel >= g_pause_scroll + PAUSE_VIS_ROWS) g_pause_scroll = g_pause_sel - PAUSE_VIS_ROWS + 1;
+    }
+
+    int dir = 0;
+    if (newly_pressed & SCE_CTRL_LEFT) dir = -1;
+    if (newly_pressed & SCE_CTRL_RIGHT) dir = 1;
+
+    if (dir != 0) {
+        if (g_pause_sel == 1 || g_pause_sel == 2) g_pause_slot = (g_pause_slot + dir + 5) % 5;
+        else if (g_pause_sel == 3 && g_nexus_launch.game.disk_count > 0) g_pause_d0_idx = (g_pause_d0_idx + dir + g_nexus_launch.game.disk_count) % g_nexus_launch.game.disk_count;
+        else if (g_pause_sel == 4 && g_nexus_launch.game.disk_count > 0) g_pause_d1_idx = (g_pause_d1_idx + dir + g_nexus_launch.game.disk_count) % g_nexus_launch.game.disk_count;
+        else if (g_pause_sel == 5) g_nexus_settings.picture_mode = (g_nexus_settings.picture_mode + dir + NEXUS_PIC_COUNT) % NEXUS_PIC_COUNT;
+        else if (g_pause_sel == 6) g_nexus_settings.filter_mode = (g_nexus_settings.filter_mode + dir + NEXUS_FILTER_COUNT) % NEXUS_FILTER_COUNT;
+        else if (g_pause_sel == 7) g_nexus_settings.scanlines = (g_nexus_settings.scanlines + dir + NEXUS_SCAN_COUNT) % NEXUS_SCAN_COUNT;
+        else if (g_pause_sel == 8 && out_turbo) *out_turbo = !(*out_turbo);
+        else if (g_pause_sel == 9) g_nexus_settings.show_leds = !g_nexus_settings.show_leds;
+        else if (g_pause_sel == 10) g_nexus_settings.show_fps = !g_nexus_settings.show_fps;
+        else if (g_pause_sel == 11) g_nexus_settings.floppy_sound = !g_nexus_settings.floppy_sound;
+        else if (g_pause_sel >= 12 && g_pause_sel <= 14) pause_adjust_ctrl_row(g_pause_sel, dir);
+    }
+
+    if (newly_pressed & (SCE_CTRL_CIRCLE | SCE_CTRL_SELECT)) return NEXUS_PAUSE_RESUME;
+
+    if (newly_pressed & SCE_CTRL_CROSS) {
+        switch (g_pause_sel) {
+        case 0: return NEXUS_PAUSE_RESUME;
+        case 1: if (out_slot) *out_slot = g_pause_slot; return NEXUS_PAUSE_SAVE_SLOT;
+        case 2: if (out_slot) *out_slot = g_pause_slot; return NEXUS_PAUSE_LOAD_SLOT;
+        case 3:
+            if (g_nexus_launch.game.disk_count > 0 && out_disk_path) {
+                *out_disk_path = g_nexus_launch.game.disks[g_pause_d0_idx];
+                return NEXUS_PAUSE_SWAP_DF0;
+            }
+            break;
+        case 4:
+            if (g_nexus_launch.game.disk_count > 0 && out_disk_path) {
+                *out_disk_path = g_nexus_launch.game.disks[g_pause_d1_idx];
+                return NEXUS_PAUSE_SWAP_DF1;
+            }
+            break;
+        case 5: g_nexus_settings.picture_mode = (g_nexus_settings.picture_mode + 1) % NEXUS_PIC_COUNT; break;
+        case 6: g_nexus_settings.filter_mode = (g_nexus_settings.filter_mode + 1) % NEXUS_FILTER_COUNT; break;
+        case 7: g_nexus_settings.scanlines = (g_nexus_settings.scanlines + 1) % NEXUS_SCAN_COUNT; break;
+        case 8: if (out_turbo) *out_turbo = !(*out_turbo); break;
+        case 9: g_nexus_settings.show_leds = !g_nexus_settings.show_leds; break;
+        case 10: g_nexus_settings.show_fps = !g_nexus_settings.show_fps; break;
+        case 11: g_nexus_settings.floppy_sound = !g_nexus_settings.floppy_sound; break;
+        case 12:
+        case 13:
+        case 14: pause_adjust_ctrl_row(g_pause_sel, 1); break;
+        case 15: return NEXUS_PAUSE_CAPTURE_COVER;
+        case 16: return NEXUS_PAUSE_VKBD;
+        case 17: return NEXUS_PAUSE_RESET;
+        case 18: return NEXUS_PAUSE_EXIT_MENU;
+        default: break;
+        }
+    }
+    if (newly_pressed & SCE_CTRL_START) return NEXUS_PAUSE_QUIT_VITA;
+    return NEXUS_PAUSE_NONE;
+}
+
+void nexus_ui_pause_draw(const NexusLaunchContext *ctx, int turbo_on, uint32_t now_ms)
+{
+    (void)now_ms;
+    if (!g_pgf)
+        return;
+    UiPalette p = get_ui_palette(g_nexus_settings.theme);
+    draw_modal_shell(&p, nexus_tr(STR_PAUSE_TITLE), 160, 16, 640, 512);
+
+    const char *labels[19] = {
+        nexus_tr(STR_PAUSE_RESUME),
+        nexus_tr(STR_PAUSE_SAVE_SLOT),
+        nexus_tr(STR_PAUSE_LOAD_SLOT),
+        nexus_tr(STR_PAUSE_SWAP_DF0),
+        nexus_tr(STR_PAUSE_SWAP_DF1),
+        nexus_tr(STR_PAUSE_SCREEN),
+        nexus_tr(STR_PAUSE_FILTER),
+        nexus_tr(STR_PAUSE_SCANLINES),
+        nexus_tr(STR_PAUSE_TURBO),
+        nexus_tr(STR_PAUSE_LEDS),
+        nexus_tr(STR_PAUSE_FPS),
+        nexus_tr(STR_OPT_FLOPPY_SOUND),
+        "Control Preset",
+        nexus_tr(STR_OPT_UP_JUMP),
+        nexus_tr(STR_OPT_FIRE1),
+        nexus_tr(STR_PAUSE_CAPTURE_COVER),
+        nexus_tr(STR_PAUSE_VKBD),
+        nexus_tr(STR_PAUSE_RESET),
+        nexus_tr(STR_PAUSE_EXIT_MENU)
+    };
+    int cur_f1 = (ctx && ctx->hw.map_fire1 >= 0) ? ctx->hw.map_fire1 : g_nexus_settings.map_fire1;
+    int cur_f2 = (ctx && ctx->hw.map_fire2 >= 0) ? ctx->hw.map_fire2 : g_nexus_settings.map_fire2;
+    int cur_uj = (ctx && ctx->hw.map_up_jump >= 0) ? ctx->hw.map_up_jump : g_nexus_settings.map_up_jump;
+    int cur_sp = (ctx && ctx->hw.map_space >= 0) ? ctx->hw.map_space : g_nexus_settings.map_space;
+
+    for (int r = 0; r < PAUSE_VIS_ROWS; r++) {
+        int i = g_pause_scroll + r;
+        if (i >= PAUSE_TOTAL_ROWS) break;
+        float y = 58.0f + r * 26.5f;
+        int sel = (i == g_pause_sel);
+        if (sel) vita2d_draw_rectangle(174, y, 608, 24.5f, p.sel_bg);
+        uint32_t tc = sel ? p.sel_txt : (i == 18 ? p.accent : p.text);
+
+        char val[64] = "";
+        switch (i) {
+        case 1:
+        case 2:
+            snprintf(val, sizeof(val), "Slot %d (%s)", g_pause_slot + 1, g_pause_slot_ok[g_pause_slot % 5] ? "OK" : nexus_tr(STR_SLOT_EMPTY));
+            break;
+        case 3:
+            snprintf(val, sizeof(val), ctx && ctx->game.disk_count > 0 ? "Disk %d/%d" : "-", g_pause_d0_idx + 1, ctx ? ctx->game.disk_count : 0);
+            break;
+        case 4:
+            snprintf(val, sizeof(val), ctx && ctx->game.disk_count > 0 ? "Disk %d/%d" : "-", g_pause_d1_idx + 1, ctx ? ctx->game.disk_count : 0);
+            break;
+        case 5: snprintf(val, sizeof(val), "%s", nexus_tr(STR_PIC_AUTO43 + g_nexus_settings.picture_mode)); break;
+        case 6: snprintf(val, sizeof(val), "%s", nexus_tr(STR_FILT_SHARP + g_nexus_settings.filter_mode)); break;
+        case 7: snprintf(val, sizeof(val), "%s", nexus_tr(STR_SCAN_OFF + g_nexus_settings.scanlines)); break;
+        case 8: snprintf(val, sizeof(val), "%s", turbo_on ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 9: snprintf(val, sizeof(val), "%s", g_nexus_settings.show_leds ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 10: snprintf(val, sizeof(val), "%s", g_nexus_settings.show_fps ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 11: snprintf(val, sizeof(val), "%s", g_nexus_settings.floppy_sound ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 12: snprintf(val, sizeof(val), "%s", ctrl_preset_label(nexus_detect_ctrl_preset(cur_f1, cur_f2, cur_uj, cur_sp))); break;
+        case 13: snprintf(val, sizeof(val), "%s", btn_name(cur_uj)); break;
+        case 14: snprintf(val, sizeof(val), "%s", btn_name(cur_f1)); break;
+        default: break;
+        }
+        float vw = 0.0f;
+        if (val[0])
+            vw = draw_fitted_right(774.0f, y + 18.0f, 220.0f, tc, 0.76f, val);
+        char lbuf[96];
+        fit_truncate_text(labels[i], lbuf, sizeof(lbuf), 0.78f, 774.0f - vw - (val[0] ? 18.0f : 0.0f) - 186.0f);
+        vita2d_pgf_draw_text(g_pgf, 186, (int)(y + 18), tc, 0.78f, lbuf);
+    }
+
+    if (PAUSE_TOTAL_ROWS > PAUSE_VIS_ROWS) {
+        float bar_h = 394.0f;
+        float thumb_h = bar_h * (float)PAUSE_VIS_ROWS / (float)PAUSE_TOTAL_ROWS;
+        float max_scr = (float)(PAUSE_TOTAL_ROWS - PAUSE_VIS_ROWS);
+        float thumb_y = 58.0f + (bar_h - thumb_h) * ((float)g_pause_scroll / max_scr);
+        vita2d_draw_rectangle(786, 58, 5, bar_h, p.panel_alt);
+        vita2d_draw_rectangle(786, thumb_y, 5, thumb_h, p.accent);
+    }
+
+    if (g_pause_status[0]) {
+        draw_fitted_left(186.0f, 478.0f, 590.0f, p.ok, 0.76f, g_pause_status);
+    }
+
+    float hx = 180.0f;
+    hx = nexus_draw_ps_hint(g_pgf, hx, 495, NEXUS_PS_CROSS, nexus_tr(STR_APPLY), p.text, 0.70f);
+    hx = nexus_draw_ps_hint(g_pgf, hx, 495, NEXUS_PS_SELECT, nexus_tr(STR_PAUSE_RESUME), p.text, 0.70f);
+    hx = nexus_draw_ps_hint(g_pgf, hx, 495, NEXUS_PS_CIRCLE, nexus_tr(STR_PAUSE_RESUME), p.text, 0.70f);
+    nexus_draw_ps_hint(g_pgf, hx, 495, NEXUS_PS_START, nexus_tr(STR_PAUSE_QUIT_VITA), p.text, 0.70f);
+}

@@ -1,0 +1,280 @@
+#ifndef NEXUS_LIBRARY_H
+#define NEXUS_LIBRARY_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define NEXUS_ROOT_DIR "ux0:data/amiganexus"
+#define NEXUS_KICK_DIR "ux0:data/amiganexus/kickstarts"
+#define NEXUS_COVERS_DIR "ux0:data/amiganexus/covers"
+#define NEXUS_SAVES_DIR "ux0:data/amiganexus/savestates"
+#define NEXUS_WHD_SYS_DIR "ux0:data/amiganexus/whdload-system"
+#define NEXUS_WHD_SAVES_DIR "ux0:data/amiganexus/WHDSaves"
+#define NEXUS_WHD_CACHE_DIR "ux0:data/amiganexus/whdload_cache"
+#define NEXUS_PROFILES_DIR "ux0:data/amiganexus/profiles"
+#define NEXUS_GAMES_DIR "ux0:data/amiganexus/games"
+#define NEXUS_SETTINGS_PATH "ux0:data/amiganexus/nexus_settings.cfg"
+#define NEXUS_FAVORITES_PATH "ux0:data/amiganexus/favorites.txt"
+#define NEXUS_RECENT_PATH "ux0:data/amiganexus/recent.txt"
+
+#define NEXUS_MAX_GAMES 2048
+#define NEXUS_MAX_DISKS 8
+#define NEXUS_MAX_KICKS 64
+#define NEXUS_MAX_PATH 512
+
+enum NexusThemeId {
+    NEXUS_THEME_DARK = 0,
+    NEXUS_THEME_LIGHT = 1,
+    NEXUS_THEME_WB = 2,
+    NEXUS_THEME_COUNT = 3
+};
+
+enum NexusPictureMode {
+    NEXUS_PIC_AUTO43 = 0,
+    NEXUS_PIC_AUTO169 = 1,
+    NEXUS_PIC_FULL43 = 2,
+    NEXUS_PIC_PIXEL11 = 3,
+    NEXUS_PIC_COUNT = 4
+};
+
+enum NexusFilterMode {
+    NEXUS_FILTER_SHARP = 0,
+    NEXUS_FILTER_LINEAR = 1,
+    NEXUS_FILTER_COUNT = 2
+};
+
+enum NexusScanlineMode {
+    NEXUS_SCAN_OFF = 0,
+    NEXUS_SCAN_LIGHT = 1,
+    NEXUS_SCAN_CRT = 2,
+    NEXUS_SCAN_COUNT = 3
+};
+
+enum NexusGameFormat {
+    NEXUS_FMT_WHDLOAD = 0,
+    NEXUS_FMT_ADF = 1,
+    NEXUS_FMT_IPF = 2,
+    NEXUS_FMT_DMS = 3,
+    NEXUS_FMT_HDF = 4,
+    NEXUS_FMT_CD32 = 5,
+    NEXUS_FMT_CDTV = 6,
+    NEXUS_FMT_UAE = 7,
+    NEXUS_FMT_SYSTEM = 8
+};
+
+enum NexusCategoryId {
+    NEXUS_CAT_ALL = 0,
+    NEXUS_CAT_FAVORITES = 1,
+    NEXUS_CAT_RECENT = 2,
+    NEXUS_CAT_WHDLOAD = 3,
+    NEXUS_CAT_FLOPPY = 4,
+    NEXUS_CAT_HDF = 5,
+    NEXUS_CAT_CD = 6,
+    NEXUS_CAT_UAE = 7,
+    NEXUS_CAT_SYSTEMS = 8,
+    NEXUS_CAT_COUNT = 9
+};
+
+enum NexusPresetId {
+    NEXUS_PRESET_A500 = 0,
+    NEXUS_PRESET_A500P = 1,
+    NEXUS_PRESET_A1200 = 2,
+    NEXUS_PRESET_A1200_JIT = 3,
+    NEXUS_PRESET_A4000_RTG = 4,
+    NEXUS_PRESET_CD32 = 5,
+    NEXUS_PRESET_CDTV = 6,
+    NEXUS_PRESET_COUNT = 7
+};
+
+enum NexusKickKind {
+    NEXUS_KICK_A500_12 = 0,
+    NEXUS_KICK_A500_13 = 1,
+    NEXUS_KICK_A600_205 = 2,
+    NEXUS_KICK_A1200_30 = 3,
+    NEXUS_KICK_A1200_31 = 4,
+    NEXUS_KICK_A4000_31 = 5,
+    NEXUS_KICK_CD32 = 6,
+    NEXUS_KICK_CD32_EXT = 7,
+    NEXUS_KICK_CDTV_EXT = 8,
+    NEXUS_KICK_OTHER = 9
+};
+
+#define NEXUS_BTN_INHERIT -1
+
+enum NexusButtonMap {
+    NEXUS_BTN_CROSS = 0,
+    NEXUS_BTN_CIRCLE = 1,
+    NEXUS_BTN_SQUARE = 2,
+    NEXUS_BTN_TRIANGLE = 3,
+    NEXUS_BTN_L = 4,
+    NEXUS_BTN_R = 5,
+    NEXUS_BTN_NONE = 6,
+    NEXUS_BTN_COUNT = 7
+};
+
+typedef struct NexusHardwareCfg {
+    int preset;
+    int cpu_model;
+    int fpu_model;
+    int jit_enable;
+    int jit_cache_kb;
+    int chipset;
+    int ntsc;
+    int chip_kb;
+    int bogo_kb;
+    int fast_mb;
+    int z3_mb;
+    int rtg_mb;
+    int fast_copper;
+    int immediate_blits;
+    int line_doubling;
+    int bsdsocket;
+    int sound_stereo;
+    int sound_filter;
+    int sound_interp;
+    int floppy_speed;
+    int df1_enable;
+    int map_fire1;
+    int map_fire2;
+    int map_up_jump;
+    int map_space;
+    char kick_override[NEXUS_MAX_PATH];
+} NexusHardwareCfg;
+
+typedef struct NexusSettings {
+    int language;
+    int theme;
+    int picture_mode;
+    int filter_mode;
+    int scanlines;
+    int show_leds;
+    int show_fps;
+    int floppy_sound;
+    int turbo_default;
+    int touch_mouse;
+    int joy_swap;
+    int vkbd_theme;
+    int vkbd_lang;
+    int map_fire1;
+    int map_fire2;
+    int map_up_jump;
+    int map_space;
+    char custom_games_dir[NEXUS_MAX_PATH];
+    char custom_kick_dir[NEXUS_MAX_PATH];
+    NexusHardwareCfg global_hw;
+} NexusSettings;
+
+typedef struct NexusKickEntry {
+    char path[NEXUS_MAX_PATH];
+    char filename[128];
+    uint32_t crc32;
+    char md5[33];
+    uint32_t size;
+    int kind;
+} NexusKickEntry;
+
+typedef struct NexusGameEntry {
+    char title[128];
+    char clean_key[128];
+    char primary_path[NEXUS_MAX_PATH];
+    char disks[NEXUS_MAX_DISKS][NEXUS_MAX_PATH];
+    int disk_count;
+    int format;
+    int is_rdb_hdf;
+    int is_archive_whd;
+    int is_favorite;
+    int recent_order;
+    int has_profile;
+    int preset_hint;
+    char cover_path[NEXUS_MAX_PATH];
+    int cover_checked;
+} NexusGameEntry;
+
+typedef struct NexusLaunchContext {
+    NexusGameEntry game;
+    NexusHardwareCfg hw;
+    char kick_path[NEXUS_MAX_PATH];
+    char kick_ext_path[NEXUS_MAX_PATH];
+    char whd_game_dir[NEXUS_MAX_PATH];
+    char whd_slave[128];
+    int is_whdload;
+    int is_hdf;
+    int is_cd;
+    int is_cd32;
+    int is_cdtv;
+    int is_uae;
+    int is_system;
+    int is_rdb;
+} NexusLaunchContext;
+
+extern NexusSettings g_nexus_settings;
+extern NexusGameEntry *g_nexus_games;
+extern int g_nexus_game_count;
+extern NexusKickEntry g_nexus_kicks[NEXUS_MAX_KICKS];
+extern int g_nexus_kick_count;
+extern NexusLaunchContext g_nexus_launch;
+
+int nexus_ensure_games_buf(void);
+void nexus_ensure_dirs(void);
+void nexus_mkdir_p(const char *path);
+int nexus_file_exists(const char *path);
+int nexus_dir_exists(const char *path);
+uint32_t nexus_crc32_file(const char *path, uint32_t *out_size);
+int nexus_md5_file(const char *path, char out_hex[33]);
+void nexus_clean_title(const char *src, char *out, size_t out_sz);
+void nexus_strip_disk_suffix(const char *src, char *out, size_t out_sz);
+
+void nexus_settings_defaults(NexusSettings *s);
+void nexus_hw_apply_preset(NexusHardwareCfg *hw, int preset);
+const char *nexus_preset_name(int preset);
+void nexus_apply_ctrl_preset(int *fire1, int *fire2, int *up_jump, int *space, int preset_id);
+int nexus_detect_ctrl_preset(int fire1, int fire2, int up_jump, int space);
+const char *nexus_format_tag(int fmt);
+uint32_t nexus_format_color(int fmt);
+
+void nexus_settings_load(void);
+void nexus_settings_save(void);
+void nexus_favorites_load(void);
+void nexus_favorites_save(void);
+void nexus_toggle_favorite(int game_index);
+void nexus_mark_recent(int game_index);
+
+int nexus_load_game_profile(const char *clean_key, NexusHardwareCfg *out);
+int nexus_save_game_profile(const char *clean_key, const NexusHardwareCfg *hw);
+void nexus_delete_game_profile(const char *clean_key);
+int nexus_has_game_profile(const char *clean_key);
+
+void nexus_scan_kickstarts(void);
+const char *nexus_find_kickstart(int kind);
+const char *nexus_find_kickstart_by_crc(uint32_t crc);
+const char *nexus_find_kickstart_by_md5(const char *md5_hex);
+int nexus_kick_ok_for_preset(int preset);
+int nexus_kick_ok_for_game(const NexusGameEntry *g, const NexusHardwareCfg *hw);
+
+typedef int (*NexusScanProgressCb)(const char *stage, const char *curr_path, int games_found, int kicks_found, int pct, void *user);
+
+void nexus_scan_library(void);
+void nexus_scan_library_cb(NexusScanProgressCb cb, void *user);
+int nexus_load_library_cache(void);
+void nexus_save_library_cache(void);
+int nexus_find_cover(NexusGameEntry *g);
+int nexus_is_rdb_hdf(const char *path);
+int nexus_build_launch_context(const NexusGameEntry *g, NexusLaunchContext *out);
+
+void nexus_save_pending_launch(const NexusLaunchContext *ctx);
+int nexus_load_pending_launch(NexusLaunchContext *ctx);
+void nexus_clear_pending_launch(void);
+void nexus_set_skip_scan(void);
+int nexus_take_skip_scan(void);
+
+int nexus_prepare_vita_launch(const NexusLaunchContext *ctx, char *out_file, size_t out_file_sz, char *out_sys_dir, size_t out_sys_dir_sz, char *out_err, size_t out_err_sz);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
