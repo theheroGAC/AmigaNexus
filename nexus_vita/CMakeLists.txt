@@ -16,7 +16,7 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "AmigaNexus")
 set(VITA_TITLEID "AMGNXS001")
-set(VITA_VERSION "01.01")
+set(VITA_VERSION "01.02")
 
 set(ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 get_filename_component(REPOSITORY "${ROOT_DIR}" ABSOLUTE)

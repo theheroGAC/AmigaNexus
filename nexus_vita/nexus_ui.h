@@ -53,6 +53,7 @@ void nexus_ui_draw(uint32_t now_ms);
 void nexus_ui_toast(const char *msg, uint32_t duration_ms);
 
 void nexus_ui_pause_open(const NexusLaunchContext *ctx);
+void nexus_ui_pause_set_drives(const char *df0_path, const char *df1_path);
 int nexus_ui_pause_update(uint32_t newly_pressed, uint32_t held, int touch_click, int tx, int ty, int *out_slot, const char **out_disk_path, int *out_turbo);
 void nexus_ui_pause_draw(const NexusLaunchContext *ctx, int turbo_on, uint32_t now_ms);
 void nexus_ui_pause_set_status(const char *msg);

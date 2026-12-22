@@ -24,7 +24,7 @@
 #define NEXUS_PENDING_PATH "ux0:data/amiganexus/pending_launch.bin"
 #define NEXUS_SKIP_SCAN_PATH "ux0:data/amiganexus/skip_scan.flag"
 #define NEXUS_LIB_CACHE_PATH "ux0:data/amiganexus/library.cache"
-#define NEXUS_LIB_CACHE_MAGIC 0x4E584C32u
+#define NEXUS_LIB_CACHE_MAGIC 0x4E584C34u
 
 NexusSettings g_nexus_settings;
 NexusGameEntry *g_nexus_games = NULL;
@@ -234,25 +234,127 @@ void nexus_clean_title(const char *src, char *out, size_t out_sz)
     trim_crlf(out);
 }
 
+static void erase_title_span(char *buf, size_t start, size_t end)
+{
+    size_t len = strlen(buf);
+    while (start > 0 && (buf[start - 1] == ' ' || buf[start - 1] == '-'))
+        start--;
+    if (end > len)
+        end = len;
+    memmove(buf + start, buf + end, len - end + 1);
+    size_t r = 0, w = 0;
+    while (buf[r]) {
+        if (buf[r] == ' ' && (w == 0 || buf[w - 1] == ' ')) {
+            r++;
+            continue;
+        }
+        buf[w++] = buf[r++];
+    }
+    while (w > 0 && (buf[w - 1] == ' ' || buf[w - 1] == '-'))
+        w--;
+    buf[w] = '\0';
+}
+
 void nexus_strip_disk_suffix(const char *src, char *out, size_t out_sz)
 {
     char tmp[256];
     nexus_clean_title(src, tmp, sizeof(tmp));
-    const char *patterns[] = {
-        "(Disk ", "(disk ", " Disk ", " disk ", "_Disk", "_disk",
-        "(Side ", "(side ", " Side ", " side ", "(Part ", "(part ", NULL
-    };
-    for (int i = 0; patterns[i]; i++) {
-        char *p = strstr(tmp, patterns[i]);
-        if (p && p > tmp) {
-            *p = '\0';
-            trim_crlf(tmp);
+    for (int pass = 0; pass < 3; pass++) {
+        size_t len = strlen(tmp);
+        int matched = 0;
+        for (size_t i = 0; i < len && !matched; i++) {
+            int at_bound = (i == 0 || tmp[i - 1] == ' ' || tmp[i - 1] == '-' || tmp[i - 1] == '(' || tmp[i - 1] == '[');
+            if (!at_bound)
+                continue;
+            static const char *const kws[] = { "floppy", "disk", "disc", "dsk", "side", "part" };
+            for (int k = 0; k < 6 && !matched; k++) {
+                size_t kl = strlen(kws[k]);
+                if (strncasecmp(tmp + i, kws[k], kl) != 0)
+                    continue;
+                size_t j = i + kl;
+                int had_sep = 0;
+                while (tmp[j] == ' ' || tmp[j] == '-') {
+                    had_sep = 1;
+                    j++;
+                }
+                int ok_num = 0;
+                if (isdigit((unsigned char)tmp[j])) {
+                    while (isdigit((unsigned char)tmp[j])) j++;
+                    if (!isalpha((unsigned char)tmp[j]))
+                        ok_num = 1;
+                } else if (had_sep && ((tmp[j] >= 'a' && tmp[j] <= 'f') || (tmp[j] >= 'A' && tmp[j] <= 'F'))) {
+                    if (!isalnum((unsigned char)tmp[j + 1])) {
+                        j++;
+                        ok_num = 1;
+                    }
+                }
+                if (!ok_num)
+                    continue;
+                size_t jsave = j;
+                while (tmp[j] == ' ') j++;
+                if (strncasecmp(tmp + j, "of", 2) == 0 && tmp[j + 2] == ' ') {
+                    size_t j2 = j + 3;
+                    while (tmp[j2] == ' ') j2++;
+                    if (isdigit((unsigned char)tmp[j2])) {
+                        while (isdigit((unsigned char)tmp[j2])) j2++;
+                        if (!isalnum((unsigned char)tmp[j2]))
+                            jsave = j2;
+                    }
+                }
+                size_t sp_s = i;
+                size_t sp_e = jsave;
+                if (sp_s > 0 && (tmp[sp_s - 1] == '(' || tmp[sp_s - 1] == '[')) {
+                    char close_ch = (tmp[sp_s - 1] == '(') ? ')' : ']';
+                    size_t k2 = sp_e;
+                    while (tmp[k2] == ' ') k2++;
+                    if (tmp[k2] == close_ch) {
+                        sp_s--;
+                        sp_e = k2 + 1;
+                    }
+                }
+                erase_title_span(tmp, sp_s, sp_e);
+                matched = 1;
+            }
+            if (!matched && isdigit((unsigned char)tmp[i])) {
+                size_t j = i;
+                while (isdigit((unsigned char)tmp[j])) j++;
+                if (tmp[j] == ' ' && strncasecmp(tmp + j + 1, "of ", 3) == 0) {
+                    size_t j2 = j + 4;
+                    while (tmp[j2] == ' ') j2++;
+                    if (isdigit((unsigned char)tmp[j2])) {
+                        while (isdigit((unsigned char)tmp[j2])) j2++;
+                        if (!isalnum((unsigned char)tmp[j2])) {
+                            size_t sp_s = i;
+                            size_t sp_e = j2;
+                            if (sp_s > 0 && (tmp[sp_s - 1] == '(' || tmp[sp_s - 1] == '[')) {
+                                char close_ch = (tmp[sp_s - 1] == '(') ? ')' : ']';
+                                size_t k2 = sp_e;
+                                while (tmp[k2] == ' ') k2++;
+                                if (tmp[k2] == close_ch) {
+                                    sp_s--;
+                                    sp_e = k2 + 1;
+                                }
+                            }
+                            erase_title_span(tmp, sp_s, sp_e);
+                            matched = 1;
+                        }
+                    }
+                }
+            }
+            if (!matched && i > 0 && (tmp[i - 1] == ' ' || tmp[i - 1] == '-') &&
+                (tmp[i] == 'd' || tmp[i] == 'D') && isdigit((unsigned char)tmp[i + 1])) {
+                size_t j = i + 1;
+                while (isdigit((unsigned char)tmp[j])) j++;
+                if (j - (i + 1) <= 2 && (tmp[j] == '\0' || tmp[j] == ' ' || tmp[j] == '(' || tmp[j] == '[' || tmp[j] == '-')) {
+                    erase_title_span(tmp, i, j);
+                    matched = 1;
+                }
+            }
         }
+        if (!matched)
+            break;
     }
-    size_t l = strlen(tmp);
-    while (l > 0 && (tmp[l - 1] == '-' || tmp[l - 1] == ' ' || tmp[l - 1] == '_')) {
-        tmp[--l] = '\0';
-    }
+    trim_crlf(tmp);
     snprintf(out, out_sz, "%s", tmp);
 }
 
@@ -449,6 +551,7 @@ const char *nexus_format_tag(int fmt)
 {
     switch (fmt) {
     case NEXUS_FMT_WHDLOAD: return "WHD";
+    case NEXUS_FMT_LHA: return "LHA";
     case NEXUS_FMT_ADF: return "ADF";
     case NEXUS_FMT_IPF: return "IPF";
     case NEXUS_FMT_DMS: return "DMS";
@@ -465,6 +568,7 @@ uint32_t nexus_format_color(int fmt)
 {
     switch (fmt) {
     case NEXUS_FMT_WHDLOAD: return 0xFF33B5E5u;
+    case NEXUS_FMT_LHA: return 0xFF2A5EE8u;
     case NEXUS_FMT_ADF: return 0xFF4CAF50u;
     case NEXUS_FMT_IPF: return 0xFF00BCD4u;
     case NEXUS_FMT_DMS: return 0xFF8BC34Au;
@@ -830,10 +934,10 @@ static int classify_kickstart(const char *name, uint32_t crc, const char *md5_he
     }
     if (crc == 0xA6CE1636u || crc == 0x11F9E62Cu) return NEXUS_KICK_A500_12;
     if (crc == 0xC4F0F55Fu || crc == 0xC3BDB240u || crc == 0x3525BE88u) return NEXUS_KICK_A500_13;
-    if (crc == 0xD6AE3D6Fu || crc == 0x43B0DF7Bu || crc == 0x83028FB5u || crc == 0x64466C2Au) return NEXUS_KICK_A600_205;
+    if (crc == 0xD6AE3D6Fu || crc == 0x43B0DF7Bu || crc == 0x83028FB5u || crc == 0x64466C2Au || crc == 0xFC24AE0Du) return NEXUS_KICK_A600_205;
     if (crc == 0x6C9B07D2u || crc == 0x6719002Du) return NEXUS_KICK_A1200_30;
-    if (crc == 0x1483A091u || crc == 0xFC24AE0Du) return NEXUS_KICK_A1200_31;
-    if (crc == 0x9B2B0AFEu || crc == 0xD6AE3D60u || crc == 0xD55F4000u) return NEXUS_KICK_A4000_31;
+    if (crc == 0x1483A091u || crc == 0xBD1FF75Eu) return NEXUS_KICK_A1200_31;
+    if (crc == 0x9B2B0AFEu || crc == 0xD6AE3D60u || crc == 0xD55F4000u || crc == 0x9E6AC152u || crc == 0xD6BAE334u) return NEXUS_KICK_A4000_31;
     if (crc == 0x1E62D4A5u) return NEXUS_KICK_CD32;
     if (crc == 0x87746BE2u) return NEXUS_KICK_CD32_EXT;
     if (crc == 0x42BAA124u || crc == 0xC3C4811Fu) return NEXUS_KICK_CDTV_EXT;
@@ -844,9 +948,10 @@ static int classify_kickstart(const char *name, uint32_t crc, const char *md5_he
     if (strstr(lo, "cd32") || strstr(lo, "40060")) return NEXUS_KICK_CD32;
     if (strstr(lo, "cdtv")) return NEXUS_KICK_CDTV_EXT;
     if (strstr(lo, "a4000") || strstr(lo, "40068.a4")) return NEXUS_KICK_A4000_31;
+    if (strstr(lo, "a600") || strstr(lo, "37175") || strstr(lo, "37300") || strstr(lo, "37350") || strstr(lo, "2.05") || strstr(lo, "2.04") || strstr(lo, "40063")) return NEXUS_KICK_A600_205;
+    if ((strstr(lo, "a500") || strstr(lo, "a2000")) && (strstr(lo, "3.1") || strstr(lo, "kick31"))) return NEXUS_KICK_A600_205;
     if (strstr(lo, "a1200") || strstr(lo, "kick31") || strstr(lo, "3.1") || strstr(lo, "3.2") || strstr(lo, "40068") || strstr(lo, "46143") || strstr(lo, "47096") || strstr(lo, "47102") || strstr(lo, "47111")) return NEXUS_KICK_A1200_31;
     if (strstr(lo, "39106") || strstr(lo, "3.0")) return NEXUS_KICK_A1200_30;
-    if (strstr(lo, "a600") || strstr(lo, "37175") || strstr(lo, "37300") || strstr(lo, "37350") || strstr(lo, "2.05") || strstr(lo, "2.04") || strstr(lo, "40063")) return NEXUS_KICK_A600_205;
     if (strstr(lo, "34005") || strstr(lo, "kick13") || strstr(lo, "1.3")) return NEXUS_KICK_A500_13;
     if (strstr(lo, "33180") || strstr(lo, "1.2")) return NEXUS_KICK_A500_12;
     if (sz == 262144) return NEXUS_KICK_A500_13;
@@ -1081,7 +1186,28 @@ static int find_game_by_group(const char *group_key, int fmt)
 
 static int cmp_str_ci(const void *a, const void *b)
 {
-    return strcasecmp((const char *)a, (const char *)b);
+    const char *sa = (const char *)a;
+    const char *sb = (const char *)b;
+    while (*sa && *sb) {
+        if (isdigit((unsigned char)*sa) && isdigit((unsigned char)*sb)) {
+            char *ea = NULL;
+            char *eb = NULL;
+            unsigned long na = strtoul(sa, &ea, 10);
+            unsigned long nb = strtoul(sb, &eb, 10);
+            if (na != nb)
+                return (na < nb) ? -1 : 1;
+            sa = ea;
+            sb = eb;
+        } else {
+            int ca = tolower((unsigned char)*sa);
+            int cb = tolower((unsigned char)*sb);
+            if (ca != cb)
+                return ca - cb;
+            sa++;
+            sb++;
+        }
+    }
+    return (*sa ? 1 : (*sb ? -1 : 0));
 }
 
 static int cmp_games(const void *a, const void *b)
@@ -1155,7 +1281,7 @@ static void add_game_file(const char *full_path, const char *fname, const char *
         fmt = NEXUS_FMT_DMS;
         preset_hint = strstr(lo_name, "aga") ? NEXUS_PRESET_A1200 : NEXUS_PRESET_A500;
     } else if (ends_with_ci(lo_name, ".lha")) {
-        fmt = NEXUS_FMT_WHDLOAD;
+        fmt = NEXUS_FMT_LHA;
         is_archive_whd = 1;
         preset_hint = NEXUS_PRESET_A1200;
     } else if (ends_with_ci(lo_name, ".zip")) {
@@ -1532,7 +1658,7 @@ int nexus_build_launch_context(const NexusGameEntry *g, NexusLaunchContext *out)
         out->hw.df1_enable = g_nexus_settings.global_hw.df1_enable;
         out->hw.line_doubling = g_nexus_settings.global_hw.line_doubling;
         out->hw.fast_copper = g_nexus_settings.global_hw.fast_copper;
-        if ((g->format == NEXUS_FMT_WHDLOAD || g->format == NEXUS_FMT_HDF) && g_nexus_settings.global_hw.jit_enable) {
+        if ((g->format == NEXUS_FMT_WHDLOAD || g->format == NEXUS_FMT_LHA || g->format == NEXUS_FMT_HDF) && g_nexus_settings.global_hw.jit_enable) {
             out->hw.jit_enable = g_nexus_settings.global_hw.jit_enable;
             out->hw.cpu_model = g_nexus_settings.global_hw.cpu_model >= 68020 ? g_nexus_settings.global_hw.cpu_model : 68030;
             out->hw.fpu_model = g_nexus_settings.global_hw.fpu_model;
@@ -1542,7 +1668,7 @@ int nexus_build_launch_context(const NexusGameEntry *g, NexusLaunchContext *out)
         }
     }
 
-    out->is_whdload = (g->format == NEXUS_FMT_WHDLOAD);
+    out->is_whdload = (g->format == NEXUS_FMT_WHDLOAD || g->format == NEXUS_FMT_LHA);
     out->is_hdf = (g->format == NEXUS_FMT_HDF);
     out->is_cd32 = (g->format == NEXUS_FMT_CD32);
     out->is_cdtv = (g->format == NEXUS_FMT_CDTV);
@@ -1788,33 +1914,69 @@ static int quick_read_kickstart(const char *path, Kickstart &out)
 {
     if (!path || !path[0])
         return 0;
-    SceIoStat st;
-    if (sceIoGetstat(path, &st) < 0)
-        return 0;
-    uint32_t sz = (uint32_t)st.st_size;
-    if (sz != 262144u && sz != 524288u)
-        return 0;
     FILE *f = fopen(path, "rb");
     if (!f)
         return 0;
-    uint8_t hdr[16];
-    size_t got = fread(hdr, 1, sizeof(hdr), f);
+    std::vector<uint8_t> b(512 * 1024 + 1);
+    const size_t n = fread(b.data(), 1, b.size(), f);
     fclose(f);
-    if (got != sizeof(hdr) || hdr[0] != 0x11 || hdr[2] != 0x4e || hdr[3] != 0xf9)
+    if ((n != 262144u && n != 524288u) || b[0] != 0x11 || b[2] != 0x4e || b[3] != 0xf9)
         return 0;
     out.path = path;
     out.file = base_name_ptr(path);
-    out.major = (int)((hdr[12] << 8) | hdr[13]);
-    out.minor = (int)((hdr[14] << 8) | hdr[15]);
+    out.major = (int)((b[12] << 8) | b[13]);
+    out.minor = (int)((b[14] << 8) | b[15]);
     out.model.clear();
-    char lo[128];
-    lower_str(out.file.c_str(), lo, sizeof(lo));
-    if (strstr(lo, "a4000") || strstr(lo, ".a4")) out.model = "A4000";
-    else if (strstr(lo, "a1200") || strstr(lo, ".a12") || strstr(lo, "kick31") || strstr(lo, "39106")) out.model = "A1200";
-    else if (strstr(lo, "a500") || strstr(lo, "a600") || strstr(lo, "a2000") || out.major < 37) out.model = "A500";
-    if (out.model.empty() && out.major >= 39)
-        out.model = "A1200";
+    static const struct { uint32_t crc; const char *model; } known[] = {
+        { 0xc3bdb240u, "A500" }, { 0xfc24ae0du, "A500" },
+        { 0x6c9b07d2u, "A1200" }, { 0x1483a091u, "A1200" }, { 0xbd1ff75eu, "A1200" },
+        { 0x9e6ac152u, "A4000" }, { 0xd6bae334u, "A4000" }
+    };
+    const uint32_t crc = (uint32_t)crc32(0, b.data(), (uInt)n);
+    for (const auto &r : known) {
+        if (r.crc == crc) {
+            out.model = r.model;
+            break;
+        }
+    }
+    if (out.model.empty()) {
+        char lo[128];
+        lower_str(out.file.c_str(), lo, sizeof(lo));
+        static const char *const models[] = { "a4000", "a1200", "a500", "a600", "a2000" };
+        for (const char *m : models) {
+            if (strstr(lo, m)) {
+                out.model = (!strcmp(m, "a600") || !strcmp(m, "a2000")) ? "A500" : (!strcmp(m, "a4000") ? "A4000" : (!strcmp(m, "a1200") ? "A1200" : "A500"));
+                break;
+            }
+        }
+    }
+    if (out.model.empty() && out.major < 37)
+        out.model = "A500";
     return 1;
+}
+
+static int quick_kick_rank(const Machine &m, const Kickstart &k)
+{
+    const bool aga = m.value[M_CHIPSET] == CHIPSET_AGA;
+    static const int old_order[] = { 34, 33, 37, 40, 39, 47, 46, 45 };
+    static const int new_order[] = { 40, 47, 46, 45, 39 };
+    const int *order = aga ? new_order : old_order;
+    const int n = aga ? 5 : 8;
+    int at = n;
+    for (int i = 0; i < n; i++) {
+        if (order[i] == k.major) {
+            at = i;
+            break;
+        }
+    }
+    if (at == n)
+        return -1;
+    if (!aga && k.major >= 39 && k.model != "A500")
+        return -1;
+    if (aga && k.model == "A500")
+        return -1;
+    const char *want = !aga ? "A500" : (m.value[M_CPU] == CPU_68040 ? "A4000" : "A1200");
+    return 100 - at * 2 - (k.model == want ? 0 : (k.model.empty() ? 20 : 40));
 }
 
 int nexus_prepare_vita_launch(const NexusLaunchContext *ctx, char *out_file, size_t out_file_sz, char *out_sys_dir, size_t out_sys_dir_sz, char *out_err, size_t out_err_sz)
@@ -1894,18 +2056,11 @@ int nexus_prepare_vita_launch(const NexusLaunchContext *ctx, char *out_file, siz
     std::vector<Kickstart> kicks;
     Kickstart fast_k;
     const Kickstart *kp = NULL;
-    const char *pref_kick = ctx->hw.kick_override[0] ? ctx->hw.kick_override : ctx->kick_path;
-    if (quick_read_kickstart(pref_kick, fast_k) && fast_k.major >= at_least) {
-        if (ctx->hw.cpu_model >= 68040 && !ctx->hw.kick_override[0] && fast_k.model != "A4000") {
-            if (g_nexus_kick_count == 0)
-                nexus_load_library_cache();
-            for (int i = 0; i < g_nexus_kick_count; i++) {
-                if (!strcasecmp(g_nexus_kicks[i].path, fast_k.path.c_str()) && g_nexus_kicks[i].kind == NEXUS_KICK_A4000_31) {
-                    fast_k.model = "A4000";
-                    break;
-                }
-            }
-        }
+    if (ctx->hw.kick_override[0]) {
+        if (quick_read_kickstart(ctx->hw.kick_override, fast_k))
+            kp = &fast_k;
+    } else if (ctx->kick_path[0] && quick_read_kickstart(ctx->kick_path, fast_k) &&
+               fast_k.major >= at_least && quick_kick_rank(m, fast_k) == 100) {
         kp = &fast_k;
     }
     if (!kp) {
@@ -1980,6 +2135,11 @@ int nexus_prepare_vita_launch(const NexusLaunchContext *ctx, char *out_file, siz
 
     vita_core_drives = true;
     vita_core_options = core_options(vgame, &m, kp, vsettings, "", NEXUS_ROOT_DIR, nexus_rdb_cb);
+
+    if (!ctx->is_whdload && !ctx->is_cd) {
+        vita_core_options.push_back(std::string("nr_floppies=") + (ctx->hw.df1_enable ? "2" : "1"));
+        vita_core_options.push_back(std::string("floppy1type=") + (ctx->hw.df1_enable ? "0" : "-1"));
+    }
 
     vita_core_options.push_back(std::string("immediate_blits=") + (ctx->hw.immediate_blits ? "true" : "false"));
     vita_core_options.push_back(std::string("waiting_blits=") + (ctx->hw.immediate_blits ? "0" : "1"));

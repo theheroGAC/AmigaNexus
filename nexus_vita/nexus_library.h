@@ -22,7 +22,7 @@ extern "C" {
 #define NEXUS_RECENT_PATH "ux0:data/amiganexus/recent.txt"
 
 #define NEXUS_MAX_GAMES 2048
-#define NEXUS_MAX_DISKS 8
+#define NEXUS_MAX_DISKS 16
 #define NEXUS_MAX_KICKS 64
 #define NEXUS_MAX_PATH 512
 
@@ -63,7 +63,8 @@ enum NexusGameFormat {
     NEXUS_FMT_CD32 = 5,
     NEXUS_FMT_CDTV = 6,
     NEXUS_FMT_UAE = 7,
-    NEXUS_FMT_SYSTEM = 8
+    NEXUS_FMT_SYSTEM = 8,
+    NEXUS_FMT_LHA = 9
 };
 
 enum NexusCategoryId {
@@ -71,12 +72,13 @@ enum NexusCategoryId {
     NEXUS_CAT_FAVORITES = 1,
     NEXUS_CAT_RECENT = 2,
     NEXUS_CAT_WHDLOAD = 3,
-    NEXUS_CAT_FLOPPY = 4,
-    NEXUS_CAT_HDF = 5,
-    NEXUS_CAT_CD = 6,
-    NEXUS_CAT_UAE = 7,
-    NEXUS_CAT_SYSTEMS = 8,
-    NEXUS_CAT_COUNT = 9
+    NEXUS_CAT_LHA = 4,
+    NEXUS_CAT_FLOPPY = 5,
+    NEXUS_CAT_HDF = 6,
+    NEXUS_CAT_CD = 7,
+    NEXUS_CAT_UAE = 8,
+    NEXUS_CAT_SYSTEMS = 9,
+    NEXUS_CAT_COUNT = 10
 };
 
 enum NexusPresetId {

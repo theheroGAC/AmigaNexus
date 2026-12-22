@@ -29,6 +29,7 @@ enum NexusStrId {
     STR_CAT_FAVORITES,
     STR_CAT_RECENT,
     STR_CAT_WHDLOAD,
+    STR_CAT_LHA,
     STR_CAT_FLOPPY,
     STR_CAT_HDF,
     STR_CAT_CD,

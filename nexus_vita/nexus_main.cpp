@@ -1222,6 +1222,7 @@ static int pause_menu_loop(vita2d_pgf *pgf)
     nexus_vkbd_set_visible(0);
     nexus_vkbd_release_all();
     nexus_ui_pause_open(&g_nexus_launch);
+    nexus_ui_pause_set_drives(currprefs.floppyslots[0].df, currprefs.floppyslots[1].df);
     int pause_turbo = __atomic_load_n(&g_emu_turbo, __ATOMIC_RELAXED);
     if (g_turbo_active) {
         apply_turbo_state(0);
@@ -1272,12 +1273,27 @@ static int pause_menu_loop(vita2d_pgf *pgf)
             } else {
                 nexus_ui_pause_set_status(nexus_tr(STR_SLOT_FAIL));
             }
-        } else if (pact == NEXUS_PAUSE_SWAP_DF0 && disk_path) {
-            disk_insert(0, disk_path);
-            nexus_ui_pause_set_status("DF0 OK");
-        } else if (pact == NEXUS_PAUSE_SWAP_DF1 && disk_path) {
-            disk_insert(1, disk_path);
-            nexus_ui_pause_set_status("DF1 OK");
+        } else if ((pact == NEXUS_PAUSE_SWAP_DF0 || pact == NEXUS_PAUSE_SWAP_DF1) && disk_path) {
+            int drv = (pact == NEXUS_PAUSE_SWAP_DF1) ? 1 : 0;
+            if (drv == 1 && disk_path[0] && changed_prefs.nr_floppies < 2) {
+                changed_prefs.nr_floppies = currprefs.nr_floppies = 2;
+                changed_prefs.floppyslots[1].dfxtype = currprefs.floppyslots[1].dfxtype = DRV_35_DD;
+                set_config_changed();
+            }
+            if (disk_path[0]) {
+                disk_insert(drv, disk_path);
+                const char *sl = strrchr(disk_path, '/');
+                const char *bn = sl ? sl + 1 : disk_path;
+                char smsg[128];
+                snprintf(smsg, sizeof(smsg), "DF%d OK: %s", drv, bn);
+                nexus_ui_pause_set_status(smsg);
+            } else {
+                disk_eject(drv);
+                char smsg[64];
+                snprintf(smsg, sizeof(smsg), "DF%d: %s", drv, nexus_tr(STR_SLOT_EMPTY));
+                nexus_ui_pause_set_status(smsg);
+            }
+            nexus_ui_pause_set_drives(currprefs.floppyslots[0].df, currprefs.floppyslots[1].df);
         } else if (pact == NEXUS_PAUSE_CAPTURE_COVER) {
             char cpath[NEXUS_MAX_PATH];
             snprintf(cpath, sizeof(cpath), "%s/%s.png", NEXUS_COVERS_DIR, g_nexus_launch.game.clean_key);
@@ -1434,7 +1450,7 @@ static void draw_prep_status(const char *stage, int done_kb, int total_kb, int p
         float tx = (960.0f - ((float)tw + 70.0f)) * 0.5f;
         vita2d_pgf_draw_text(pgf, (int)tx, 168, c_white, 1.24f, title);
         vita2d_draw_rectangle(tx + (float)tw + 10.0f, 143, 58, 26, c_cyan);
-        vita2d_pgf_draw_text(pgf, (int)(tx + (float)tw + 18.0f), 163, c_bg, 0.86f, "1.01");
+        vita2d_pgf_draw_text(pgf, (int)(tx + (float)tw + 18.0f), 163, c_bg, 0.86f, "1.02");
 
         int gtw = vita2d_pgf_text_width(pgf, 0.86f, g_nexus_launch.game.title);
         vita2d_pgf_draw_text(pgf, (960 - gtw) / 2, 212, c_cyan_bright, 0.86f, g_nexus_launch.game.title);
@@ -1460,7 +1476,7 @@ static void draw_prep_status(const char *stage, int done_kb, int total_kb, int p
         else if (done_kb > 0)
             snprintf(info, sizeof(info), "%d KB  (%d%%)", done_kb, clamped);
         else
-            snprintf(info, sizeof(info), "WHDLoad / HDF / CD32 / ADF - AmigaNexus 1.01");
+            snprintf(info, sizeof(info), "WHDLoad / LHA / HDF / CD32 / ADF - AmigaNexus 1.02");
         int iw = vita2d_pgf_text_width(pgf, 0.72f, info);
         vita2d_pgf_draw_text(pgf, (960 - iw) / 2, 330, c_dim, 0.72f, info);
     }
@@ -1697,7 +1713,7 @@ static void draw_splash_screen(NexusSplashState *st, const char *stage, const ch
         float tx = (960.0f - group_w) * 0.5f;
         vita2d_pgf_draw_text(st->pgf, (int)tx, 290, c_white, 1.36f, title);
         vita2d_draw_rectangle(tx + (float)tw + 10.0f, 263, 62, 28, c_cyan);
-        vita2d_pgf_draw_text(st->pgf, (int)(tx + (float)tw + 19.0f), 285, c_bg, 0.90f, "1.01");
+        vita2d_pgf_draw_text(st->pgf, (int)(tx + (float)tw + 19.0f), 285, c_bg, 0.90f, "1.02");
 
         const char *sub = "Amiga Vision Game Launcher for PlayStation Vita";
         int sub_w = vita2d_pgf_text_width(st->pgf, 0.80f, sub);
