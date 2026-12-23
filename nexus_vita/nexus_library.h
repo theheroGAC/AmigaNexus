@@ -17,6 +17,7 @@ extern "C" {
 #define NEXUS_WHD_CACHE_DIR "ux0:data/amiganexus/whdload_cache"
 #define NEXUS_PROFILES_DIR "ux0:data/amiganexus/profiles"
 #define NEXUS_GAMES_DIR "ux0:data/amiganexus/games"
+#define NEXUS_FONTS_DIR "ux0:data/amiganexus/fonts"
 #define NEXUS_SETTINGS_PATH "ux0:data/amiganexus/nexus_settings.cfg"
 #define NEXUS_FAVORITES_PATH "ux0:data/amiganexus/favorites.txt"
 #define NEXUS_RECENT_PATH "ux0:data/amiganexus/recent.txt"
@@ -52,6 +53,25 @@ enum NexusScanlineMode {
     NEXUS_SCAN_LIGHT = 1,
     NEXUS_SCAN_CRT = 2,
     NEXUS_SCAN_COUNT = 3
+};
+
+enum NexusFontId {
+    NEXUS_FONT_PGF = 0,
+    NEXUS_FONT_FREESANS = 1,
+    NEXUS_FONT_NIMBUS_BOLD = 2,
+    NEXUS_FONT_DEJAVU_SANS = 3,
+    NEXUS_FONT_DEJAVU_MONO = 4,
+    NEXUS_FONT_DEJAVU_SERIF = 5,
+    NEXUS_FONT_CUSTOM = 6,
+    NEXUS_FONT_COUNT = 7
+};
+
+enum NexusFontSizeId {
+    NEXUS_FSIZE_8 = 0,
+    NEXUS_FSIZE_10 = 1,
+    NEXUS_FSIZE_12 = 2,
+    NEXUS_FSIZE_14 = 3,
+    NEXUS_FSIZE_COUNT = 4
 };
 
 enum NexusGameFormat {
@@ -150,6 +170,8 @@ typedef struct NexusHardwareCfg {
 typedef struct NexusSettings {
     int language;
     int theme;
+    int font_id;
+    int font_size;
     int picture_mode;
     int filter_mode;
     int scanlines;
@@ -167,6 +189,7 @@ typedef struct NexusSettings {
     int map_space;
     char custom_games_dir[NEXUS_MAX_PATH];
     char custom_kick_dir[NEXUS_MAX_PATH];
+    char custom_font_path[NEXUS_MAX_PATH];
     NexusHardwareCfg global_hw;
 } NexusSettings;
 

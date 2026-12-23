@@ -1,6 +1,7 @@
 #include "nexus_vkbd.h"
 #include "nexus_lang.h"
 #include "nexus_ui.h"
+#include "nexus_ui.h"
 
 #include <vita2d.h>
 #include <psp2/ctrl.h>
@@ -509,24 +510,36 @@ void nexus_vkbd_draw(void *pgf_font, uint32_t now_ms)
         if (pgf) {
             const char *lbl = vkbd_label_for(k, shifted);
             float scale = (strlen(lbl) >= 4) ? 0.58f : 0.74f;
-            int tw = vita2d_pgf_text_width(pgf, scale, lbl);
-            vita2d_pgf_draw_text(pgf, (int)(x + (k->w - tw) * 0.5f), (int)(y + 21), tcol, scale, lbl);
+            float max_kw = k->w - 6.0f;
+            int tw = nexus_font_width(pgf, scale, lbl);
+            for (int try_i = 0; try_i < 4 && tw > (int)max_kw && max_kw > 4.0f && tw > 0; try_i++) {
+                scale *= (max_kw / (float)tw) * 0.96f;
+                tw = nexus_font_width(pgf, scale, lbl);
+            }
+            nexus_font_draw(pgf, (int)(x + (k->w - tw) * 0.5f), (int)(y + 21), tcol, scale, lbl);
         }
     }
 
     if (pgf) {
-        float hx = 10.0f;
-        float hy = base_y + 221.0f;
-        hx = nexus_draw_ps_hint(pgf, hx, hy, NEXUS_PS_DPAD, "Nav", p.hint, 0.66f);
-        hx = nexus_draw_ps_hint(pgf, hx, hy, NEXUS_PS_CROSS, "Key", p.hint, 0.66f);
-        hx = nexus_draw_ps_hint(pgf, hx, hy, NEXUS_PS_SQUARE, "Shift", p.hint, 0.66f);
-        hx = nexus_draw_ps_hint(pgf, hx, hy, NEXUS_PS_TRIANGLE, "BSP", p.hint, 0.66f);
-        hx = nexus_draw_ps_hint(pgf, hx, hy, NEXUS_PS_L, "Pos", p.hint, 0.66f);
-        hx = nexus_draw_ps_hint(pgf, hx, hy, NEXUS_PS_R, "Alpha", p.hint, 0.66f);
-        hx = nexus_draw_ps_hint(pgf, hx, hy, NEXUS_PS_START, "Close", p.hint, 0.66f);
         char ltag[48];
         snprintf(ltag, sizeof(ltag), "[%s]", nexus_lang_name(g_lang == 0 ? nexus_lang_effective() : g_lang));
-        int lw = vita2d_pgf_text_width(pgf, 0.64f, ltag);
-        vita2d_pgf_draw_text(pgf, 948 - lw, (int)(base_y + 226), p.hint, 0.64f, ltag);
+        float lsc = 0.64f;
+        int lw = nexus_font_width(pgf, lsc, ltag);
+        if (lw > 120 && lw > 0) {
+            lsc = lsc * 120.0f / (float)lw;
+            lw = nexus_font_width(pgf, lsc, ltag);
+        }
+        nexus_font_draw(pgf, 948 - lw, (int)(base_y + 226), p.hint, lsc, ltag);
+
+        const NexusPsHintItem hints[7] = {
+            { NEXUS_PS_DPAD, "Nav", 0.0f },
+            { NEXUS_PS_CROSS, "Key", 0.0f },
+            { NEXUS_PS_SQUARE, "Shift", 0.0f },
+            { NEXUS_PS_TRIANGLE, "BSP", 0.0f },
+            { NEXUS_PS_L, "Pos", 0.0f },
+            { NEXUS_PS_R, "Alpha", 0.0f },
+            { NEXUS_PS_START, "Close", 0.0f }
+        };
+        nexus_draw_ps_hint_row(pgf, 10.0f, (float)(948 - lw - 12), base_y + 221.0f, p.hint, 0.66f, hints, 7);
     }
 }

@@ -119,6 +119,7 @@ void nexus_ensure_dirs(void)
     nexus_mkdir_p(NEXUS_GAMES_DIR "/hdf");
     nexus_mkdir_p(NEXUS_GAMES_DIR "/cd32");
     nexus_mkdir_p(NEXUS_GAMES_DIR "/configs");
+    nexus_mkdir_p(NEXUS_FONTS_DIR);
 }
 
 int nexus_file_exists(const char *path)
@@ -480,6 +481,8 @@ void nexus_settings_defaults(NexusSettings *s)
     memset(s, 0, sizeof(*s));
     s->language = NEXUS_LANG_IT;
     s->theme = NEXUS_THEME_DARK;
+    s->font_id = NEXUS_FONT_PGF;
+    s->font_size = NEXUS_FSIZE_10;
     s->picture_mode = NEXUS_PIC_AUTO43;
     s->filter_mode = NEXUS_FILTER_SHARP;
     s->scanlines = NEXUS_SCAN_OFF;
@@ -497,6 +500,7 @@ void nexus_settings_defaults(NexusSettings *s)
     s->map_space = NEXUS_BTN_TRIANGLE;
     snprintf(s->custom_games_dir, sizeof(s->custom_games_dir), "%s", NEXUS_GAMES_DIR);
     snprintf(s->custom_kick_dir, sizeof(s->custom_kick_dir), "%s", NEXUS_KICK_DIR);
+    s->custom_font_path[0] = '\0';
     nexus_hw_apply_preset(&s->global_hw, NEXUS_PRESET_A1200);
 }
 
@@ -660,6 +664,8 @@ void nexus_settings_load(void)
         const char *v = eq + 1;
         if (!strcmp(k, "language")) g_nexus_settings.language = atoi(v);
         else if (!strcmp(k, "theme")) g_nexus_settings.theme = atoi(v);
+        else if (!strcmp(k, "font_id")) g_nexus_settings.font_id = atoi(v);
+        else if (!strcmp(k, "font_size")) g_nexus_settings.font_size = atoi(v);
         else if (!strcmp(k, "picture_mode")) g_nexus_settings.picture_mode = atoi(v);
         else if (!strcmp(k, "filter_mode")) g_nexus_settings.filter_mode = atoi(v);
         else if (!strcmp(k, "scanlines")) g_nexus_settings.scanlines = atoi(v);
@@ -677,11 +683,16 @@ void nexus_settings_load(void)
         else if (!strcmp(k, "map_space")) g_nexus_settings.map_space = atoi(v);
         else if (!strcmp(k, "custom_games_dir")) snprintf(g_nexus_settings.custom_games_dir, sizeof(g_nexus_settings.custom_games_dir), "%s", v);
         else if (!strcmp(k, "custom_kick_dir")) snprintf(g_nexus_settings.custom_kick_dir, sizeof(g_nexus_settings.custom_kick_dir), "%s", v);
+        else if (!strcmp(k, "custom_font_path")) snprintf(g_nexus_settings.custom_font_path, sizeof(g_nexus_settings.custom_font_path), "%s", v);
         else load_hw_kv(k, v, &g_nexus_settings.global_hw);
     }
     fclose(f);
     if (g_nexus_settings.theme < 0 || g_nexus_settings.theme >= NEXUS_THEME_COUNT)
         g_nexus_settings.theme = NEXUS_THEME_DARK;
+    if (g_nexus_settings.font_id < 0 || g_nexus_settings.font_id >= NEXUS_FONT_COUNT)
+        g_nexus_settings.font_id = NEXUS_FONT_PGF;
+    if (g_nexus_settings.font_size < 0 || g_nexus_settings.font_size >= NEXUS_FSIZE_COUNT)
+        g_nexus_settings.font_size = NEXUS_FSIZE_10;
     if (g_nexus_settings.picture_mode < 0 || g_nexus_settings.picture_mode >= NEXUS_PIC_COUNT)
         g_nexus_settings.picture_mode = NEXUS_PIC_AUTO43;
     if (g_nexus_settings.filter_mode < 0 || g_nexus_settings.filter_mode >= NEXUS_FILTER_COUNT)
@@ -699,6 +710,8 @@ void nexus_settings_save(void)
         return;
     fprintf(f, "language=%d\n", g_nexus_settings.language);
     fprintf(f, "theme=%d\n", g_nexus_settings.theme);
+    fprintf(f, "font_id=%d\n", g_nexus_settings.font_id);
+    fprintf(f, "font_size=%d\n", g_nexus_settings.font_size);
     fprintf(f, "picture_mode=%d\n", g_nexus_settings.picture_mode);
     fprintf(f, "filter_mode=%d\n", g_nexus_settings.filter_mode);
     fprintf(f, "scanlines=%d\n", g_nexus_settings.scanlines);
@@ -716,6 +729,7 @@ void nexus_settings_save(void)
     fprintf(f, "map_space=%d\n", g_nexus_settings.map_space);
     fprintf(f, "custom_games_dir=%s\n", g_nexus_settings.custom_games_dir);
     fprintf(f, "custom_kick_dir=%s\n", g_nexus_settings.custom_kick_dir);
+    fprintf(f, "custom_font_path=%s\n", g_nexus_settings.custom_font_path);
     save_hw_kv(f, &g_nexus_settings.global_hw);
     fclose(f);
 }

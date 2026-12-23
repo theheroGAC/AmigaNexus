@@ -16,7 +16,7 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "AmigaNexus")
 set(VITA_TITLEID "AMGNXS001")
-set(VITA_VERSION "01.02")
+set(VITA_VERSION "01.03")
 
 set(ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 get_filename_component(REPOSITORY "${ROOT_DIR}" ABSOLUTE)
@@ -124,6 +124,7 @@ set(NEXUS_UI_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/nexus_ftp.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/nexus_caps.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/nexus_vkbd.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/nexus_bubble.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/nexus_ui.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/nexus_main.cpp"
 )
@@ -202,6 +203,7 @@ target_link_libraries(${PROJECT_NAME}
     SceCommonDialog_stub
     SceAppMgr_stub
     SceAppUtil_stub
+    ScePromoterUtil_stub
     ScePower_stub
     SceAudio_stub
     SceNet_stub
@@ -232,6 +234,11 @@ vita_create_vpk(AmigaNexus.vpk ${VITA_TITLEID} amiganexus.self
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/sce_sys/livearea/contents/startup.png" sce_sys/livearea/contents/startup.png
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/sce_sys/livearea/contents/template.xml" sce_sys/livearea/contents/template.xml
     FILE "${ROOT_DIR}/data/sounds/floppy_drive.ogg" data/sounds/floppy_drive.ogg
+    FILE "${ROOT_DIR}/data/FreeSans.ttf" data/FreeSans.ttf
+    FILE "${ROOT_DIR}/data/fonts/NimbusSans-Bold.otf" data/fonts/NimbusSans-Bold.otf
+    FILE "${ROOT_DIR}/data/fonts/DejaVuSans.ttf" data/fonts/DejaVuSans.ttf
+    FILE "${ROOT_DIR}/data/fonts/DejaVuSansMono.ttf" data/fonts/DejaVuSansMono.ttf
+    FILE "${ROOT_DIR}/data/fonts/DejaVuSerif.ttf" data/fonts/DejaVuSerif.ttf
 )
 
 add_custom_command(TARGET AmigaNexus.vpk-vpk POST_BUILD

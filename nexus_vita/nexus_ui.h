@@ -40,11 +40,22 @@ enum NexusPauseAction {
     NEXUS_PAUSE_QUIT_VITA
 };
 
+typedef struct {
+    int btn_type;
+    const char *label;
+    float gap_after;
+} NexusPsHintItem;
+
 float nexus_draw_ps_btn(void *pgf_font, float x, float y, int btn_type, float scale);
 float nexus_draw_ps_hint(void *pgf_font, float x, float y, int btn_type, const char *label, uint32_t text_col, float text_scale);
+float nexus_draw_ps_hint_row(void *pgf_font, float x, float max_x, float y, uint32_t text_col, float text_scale, const NexusPsHintItem *items, int count);
 void nexus_draw_boing_ball_3d(void *tex_ptr, float cx, float cy, float radius, float rot_x, float rot_y);
 
 void nexus_ui_set_font(void *pgf_font);
+void nexus_ui_apply_font_settings(void);
+void nexus_font_draw(void *pgf_font, int x, int y, uint32_t color, float scale, const char *text);
+void nexus_font_draw_fitted(void *pgf_font, int x, int y, float max_w, int align, uint32_t color, float scale, const char *text);
+int nexus_font_width(void *pgf_font, float scale, const char *text);
 void nexus_ui_init(void *pgf_font);
 void nexus_ui_shutdown(void);
 void nexus_ui_reset_state(void);

@@ -4,6 +4,7 @@
 #include "nexus_whdload.h"
 #include "nexus_ftp.h"
 #include "nexus_vkbd.h"
+#include "nexus_bubble.h"
 #include "nexus_ui.h"
 
 #include <vita2d.h>
@@ -177,6 +178,8 @@ static void floppy_audio_init(void)
     if (decode_floppy_ogg_file("app0:/data/sounds/floppy_drive.ogg"))
         return;
     if (decode_floppy_ogg_file("app0:data/sounds/floppy_drive.ogg"))
+        return;
+    if (decode_floppy_ogg_file("ux0:app/AMGNXS001/data/sounds/floppy_drive.ogg"))
         return;
     if (decode_floppy_ogg_file("ux0:data/amiganexus/sounds/floppy_drive.ogg"))
         return;
@@ -473,7 +476,8 @@ static void follow_part(const Rect &r)
 
 static void draw_led_pill(vita2d_pgf *pgf, float x, float y, const char *label, int active, uint32_t on_col)
 {
-    if (!pgf)
+    void *f = pgf ? (void *)pgf : (void *)g_pgf;
+    if (!f)
         return;
     uint32_t bg = 0xB8101620u;
     uint32_t dot = active ? on_col : 0xFF3A4452u;
@@ -481,7 +485,7 @@ static void draw_led_pill(vita2d_pgf *pgf, float x, float y, const char *label, 
     vita2d_draw_fill_circle(x + 9, y + 9, 4.0f, dot);
     if (active)
         vita2d_draw_fill_circle(x + 8, y + 8, 1.5f, 0xFFFFFFFFu);
-    vita2d_pgf_draw_text(pgf, (int)(x + 17), (int)(y + 14), active ? 0xFFFFFFFFu : 0xFF8C9AADu, 0.62f, label);
+    nexus_font_draw_fitted(f, (int)(x + 15.0f), (int)(y + 14), 34.0f, 1, active ? 0xFFFFFFFFu : 0xFF8C9AADu, 0.62f, label);
 }
 
 static void apply_turbo_state(int enable)
@@ -644,7 +648,7 @@ static void draw_picture(vita2d_texture *t, unsigned width, unsigned height, boo
         char fps_txt[32];
         snprintf(fps_txt, sizeof(fps_txt), "%d FPS", shown_fps);
         vita2d_draw_rectangle(872, 10, 78, 22, 0xC0101620u);
-        vita2d_pgf_draw_text(g_pgf, 882, 26, 0xFF64FFDAu, 0.78f, fps_txt);
+        nexus_font_draw_fitted(g_pgf, 874, 26, 74.0f, 1, 0xFF64FFDAu, 0.78f, fps_txt);
     }
 
     if (turbo_on && !g_emu_paused && !g_finishing && g_pgf) {
@@ -652,7 +656,7 @@ static void draw_picture(vita2d_texture *t, unsigned width, unsigned height, boo
         vita2d_draw_rectangle(bx, 10, 90, 22, 0xD4101A28u);
         vita2d_draw_rectangle(bx, 10, 90, 2, 0xFF3BEBFFu);
         vita2d_draw_fill_circle(bx + 12.0f, 22.0f, 4.0f, 0xFF3BEBFFu);
-        vita2d_pgf_draw_text(g_pgf, (int)(bx + 22.0f), 26, 0xFF3BEBFFu, 0.76f, "TURBO");
+        nexus_font_draw_fitted(g_pgf, (int)(bx + 20.0f), 26, 66.0f, 1, 0xFF3BEBFFu, 0.76f, "TURBO");
     }
 
     if (toast_until && (int32_t)(toast_until - now_ms) > 0 && !g_emu_paused && !g_finishing && g_pgf) {
@@ -662,8 +666,7 @@ static void draw_picture(vita2d_texture *t, unsigned width, unsigned height, boo
         vita2d_draw_rectangle(330, 12, 300, 28, 0xE60B1828u);
         vita2d_draw_rectangle(330, 12, 300, 2, brd);
         vita2d_draw_rectangle(330, 38, 300, 2, brd);
-        int tw = vita2d_pgf_text_width(g_pgf, 0.80f, tmsg);
-        vita2d_pgf_draw_text(g_pgf, 330 + (300 - tw) / 2, 31, txt, 0.80f, tmsg);
+        nexus_font_draw_fitted(g_pgf, 338, 31, 284.0f, 1, txt, 0.80f, tmsg);
     }
 
     if (nexus_vkbd_is_visible()) {
@@ -675,8 +678,7 @@ static void draw_picture(vita2d_texture *t, unsigned width, unsigned height, boo
         vita2d_draw_rectangle(280, 240, 400, 2, 0xFF00C8F0u);
         vita2d_draw_rectangle(280, 302, 400, 2, 0xFF00C8F0u);
         const char *msg = "Flushing disk writes...";
-        int mw = vita2d_pgf_text_width(g_pgf, 0.85f, msg);
-        vita2d_pgf_draw_text(g_pgf, (960 - mw) / 2, 280, 0xFFFFFFFFu, 0.85f, msg);
+        nexus_font_draw_fitted(g_pgf, 292, 280, 376.0f, 1, 0xFFFFFFFFu, 0.85f, msg);
     }
 
     vita2d_end_drawing();
@@ -1446,21 +1448,20 @@ static void draw_prep_status(const char *stage, int done_kb, int total_kb, int p
 
     if (pgf) {
         const char *title = "AMIGANEXUS";
-        int tw = vita2d_pgf_text_width(pgf, 1.24f, title);
+        int tw = nexus_font_width(pgf, 1.24f, title);
         float tx = (960.0f - ((float)tw + 70.0f)) * 0.5f;
-        vita2d_pgf_draw_text(pgf, (int)tx, 168, c_white, 1.24f, title);
+        nexus_font_draw(pgf, (int)tx, 168, c_white, 1.24f, title);
         vita2d_draw_rectangle(tx + (float)tw + 10.0f, 143, 58, 26, c_cyan);
-        vita2d_pgf_draw_text(pgf, (int)(tx + (float)tw + 18.0f), 163, c_bg, 0.86f, "1.02");
+        nexus_font_draw_fitted(pgf, (int)(tx + (float)tw + 12.0f), 163, 54.0f, 1, c_bg, 0.86f, "1.03");
 
-        int gtw = vita2d_pgf_text_width(pgf, 0.86f, g_nexus_launch.game.title);
-        vita2d_pgf_draw_text(pgf, (960 - gtw) / 2, 212, c_cyan_bright, 0.86f, g_nexus_launch.game.title);
-
-        vita2d_pgf_draw_text(pgf, 180, 264, c_gold, 0.80f, stage ? stage : nexus_tr(STR_LAUNCHING));
+        nexus_font_draw_fitted(pgf, 24, 212, 912.0f, 1, c_cyan_bright, 0.86f, g_nexus_launch.game.title);
 
         char pctbuf[16];
         snprintf(pctbuf, sizeof(pctbuf), "%d%%", clamped);
-        int pw = vita2d_pgf_text_width(pgf, 0.84f, pctbuf);
-        vita2d_pgf_draw_text(pgf, 780 - pw, 264, c_cyan_bright, 0.84f, pctbuf);
+        int pw = nexus_font_width(pgf, 0.84f, pctbuf);
+        nexus_font_draw(pgf, 780 - pw, 264, c_cyan_bright, 0.84f, pctbuf);
+        float stage_w = (float)(780 - pw - 196);
+        nexus_font_draw_fitted(pgf, 180, 264, stage_w > 80.0f ? stage_w : 80.0f, 0, c_gold, 0.80f, stage ? stage : nexus_tr(STR_LAUNCHING));
 
         vita2d_draw_rectangle(180, 278, 600, 22, c_cyan);
         vita2d_draw_rectangle(182, 280, 596, 18, c_bg);
@@ -1476,9 +1477,8 @@ static void draw_prep_status(const char *stage, int done_kb, int total_kb, int p
         else if (done_kb > 0)
             snprintf(info, sizeof(info), "%d KB  (%d%%)", done_kb, clamped);
         else
-            snprintf(info, sizeof(info), "WHDLoad / LHA / HDF / CD32 / ADF - AmigaNexus 1.02");
-        int iw = vita2d_pgf_text_width(pgf, 0.72f, info);
-        vita2d_pgf_draw_text(pgf, (960 - iw) / 2, 330, c_dim, 0.72f, info);
+            snprintf(info, sizeof(info), "WHDLoad / LHA / HDF / CD32 / ADF - AmigaNexus 1.03");
+        nexus_font_draw_fitted(pgf, 24, 330, 912.0f, 1, c_dim, 0.72f, info);
     }
 
     vita2d_end_drawing();
@@ -1501,6 +1501,7 @@ static void run_emulation_session(vita2d_pgf *pgf)
             draw_prep_status(nexus_tr(STR_WHD_ERROR), 0, 0, 100, pgf);
             sceKernelDelayThread(1800000);
             nexus_set_skip_scan();
+            nexus_set_skip_bubble();
             vita2d_fini();
             sceAppMgrLoadExec("app0:eboot.bin", NULL, NULL);
             return;
@@ -1513,6 +1514,7 @@ static void run_emulation_session(vita2d_pgf *pgf)
         draw_prep_status(launch_err[0] ? launch_err : nexus_tr(STR_KICKSTART_MISSING), 0, 0, 100, pgf);
         sceKernelDelayThread(2000000);
         nexus_set_skip_scan();
+        nexus_set_skip_bubble();
         vita2d_fini();
         sceAppMgrLoadExec("app0:eboot.bin", NULL, NULL);
         return;
@@ -1525,6 +1527,7 @@ static void run_emulation_session(vita2d_pgf *pgf)
         if (!t) {
             printf("no texture memory\n");
             nexus_set_skip_scan();
+            nexus_set_skip_bubble();
             vita2d_fini();
             sceAppMgrLoadExec("app0:eboot.bin", NULL, NULL);
             return;
@@ -1619,12 +1622,14 @@ static void run_emulation_session(vita2d_pgf *pgf)
     nexus_clear_pending_launch();
     vita2d_set_vblank_wait(1);
     vita2d_wait_rendering_done();
+    nexus_ui_shutdown();
     fflush(stdout);
 
     if (g_emu_exit_mode == 2) {
         sceKernelExitProcess(0);
     } else {
         nexus_set_skip_scan();
+        nexus_set_skip_bubble();
         sceAppMgrLoadExec("app0:eboot.bin", NULL, NULL);
         sceKernelExitProcess(0);
     }
@@ -1708,26 +1713,25 @@ static void draw_splash_screen(NexusSplashState *st, const char *stage, const ch
 
     if (st->pgf) {
         const char *title = "AMIGANEXUS";
-        int tw = vita2d_pgf_text_width(st->pgf, 1.36f, title);
+        int tw = nexus_font_width(st->pgf, 1.36f, title);
         float group_w = (float)tw + 74.0f;
         float tx = (960.0f - group_w) * 0.5f;
-        vita2d_pgf_draw_text(st->pgf, (int)tx, 290, c_white, 1.36f, title);
+        nexus_font_draw(st->pgf, (int)tx, 290, c_white, 1.36f, title);
         vita2d_draw_rectangle(tx + (float)tw + 10.0f, 263, 62, 28, c_cyan);
-        vita2d_pgf_draw_text(st->pgf, (int)(tx + (float)tw + 19.0f), 285, c_bg, 0.90f, "1.02");
+        nexus_font_draw_fitted(st->pgf, (int)(tx + (float)tw + 12.0f), 285, 58.0f, 1, c_bg, 0.90f, "1.03");
 
         const char *sub = "Amiga Vision Game Launcher for PlayStation Vita";
-        int sub_w = vita2d_pgf_text_width(st->pgf, 0.80f, sub);
-        vita2d_pgf_draw_text(st->pgf, (960 - sub_w) / 2, 318, c_cyan_bright, 0.80f, sub);
-
-        vita2d_pgf_draw_text(st->pgf, 180, 356, c_gold, 0.78f, stage && stage[0] ? stage : nexus_tr(STR_SPLASH_LOADING));
+        nexus_font_draw_fitted(st->pgf, 24, 318, 912.0f, 1, c_cyan_bright, 0.80f, sub);
 
         int clamped = (int)(smooth_pct + 0.5f);
         if (clamped < 0) clamped = 0;
         if (clamped > 100) clamped = 100;
         char pctbuf[16];
         snprintf(pctbuf, sizeof(pctbuf), "%d%%", clamped);
-        int pw = vita2d_pgf_text_width(st->pgf, 0.78f, pctbuf);
-        vita2d_pgf_draw_text(st->pgf, 780 - pw, 356, c_cyan_bright, 0.78f, pctbuf);
+        int pw = nexus_font_width(st->pgf, 0.78f, pctbuf);
+        nexus_font_draw(st->pgf, 780 - pw, 356, c_cyan_bright, 0.78f, pctbuf);
+        float stage_w = (float)(780 - pw - 196);
+        nexus_font_draw_fitted(st->pgf, 180, 356, stage_w > 80.0f ? stage_w : 80.0f, 0, c_gold, 0.78f, stage && stage[0] ? stage : nexus_tr(STR_SPLASH_LOADING));
 
         vita2d_draw_rectangle(180, 368, 600, 20, c_cyan);
         vita2d_draw_rectangle(182, 370, 596, 16, c_bg);
@@ -1752,18 +1756,22 @@ static void draw_splash_screen(NexusSplashState *st, const char *stage, const ch
             snprintf(stats, sizeof(stats), "%s: %d  |  %s: %d  |  %s", nexus_tr(STR_SPLASH_KICKS), kicks_found, nexus_tr(STR_SPLASH_GAMES), games_found, pdisp);
         else
             snprintf(stats, sizeof(stats), "%s: %d  |  %s: %d  |  WHDLoad - HDF - CD32 - ADF", nexus_tr(STR_SPLASH_KICKS), kicks_found, nexus_tr(STR_SPLASH_GAMES), games_found);
-        int stw = vita2d_pgf_text_width(st->pgf, 0.68f, stats);
-        vita2d_pgf_draw_text(st->pgf, (960 - stw) / 2, 412, c_dim, 0.68f, stats);
+        nexus_font_draw_fitted(st->pgf, 24, 412, 912.0f, 1, c_dim, 0.68f, stats);
 
         vita2d_draw_rectangle(330, 428, 300, 32, c_cyan_dim);
         vita2d_draw_rectangle(332, 430, 296, 28, c_btn_bg);
         const char *skip_lbl = nexus_tr(STR_SPLASH_SKIP);
-        int slw = vita2d_pgf_text_width(st->pgf, 0.74f, skip_lbl);
+        float skip_sc = 0.74f;
+        int slw = nexus_font_width(st->pgf, skip_sc, skip_lbl);
+        for (int i = 0; i < 4 && slw > 236 && slw > 0; i++) {
+            skip_sc *= (236.0f / (float)slw) * 0.96f;
+            slw = nexus_font_width(st->pgf, skip_sc, skip_lbl);
+        }
         float tot_w = 18.0f + 6.0f + 18.0f + 8.0f + (float)slw;
         float hx = (960.0f - tot_w) * 0.5f;
         hx += nexus_draw_ps_btn(st->pgf, hx, 435.0f, NEXUS_PS_CROSS, 0.90f) + 6.0f;
         hx += nexus_draw_ps_btn(st->pgf, hx, 435.0f, NEXUS_PS_CIRCLE, 0.90f) + 8.0f;
-        vita2d_pgf_draw_text(st->pgf, (int)hx, 449, c_white, 0.74f, skip_lbl);
+        nexus_font_draw(st->pgf, (int)hx, 449, c_white, skip_sc, skip_lbl);
     }
 
     vita2d_end_drawing();
@@ -1796,6 +1804,7 @@ static int splash_scan_thread(SceSize args, void *argp)
 
 static void run_splash_and_scan(vita2d_pgf *pgf)
 {
+    nexus_ui_set_font(pgf);
     NexusSplashState st;
     memset(&st, 0, sizeof(st));
     st.pgf = pgf;
@@ -1900,8 +1909,28 @@ int main(int argc, char *argv[])
     vita2d_pgf *pgf = vita2d_load_default_pgf();
 
     if (nexus_load_pending_launch(&g_nexus_launch) && g_nexus_launch.game.title[0]) {
+        nexus_take_skip_bubble();
         run_emulation_session(pgf);
         return 0;
+    }
+
+    if (!nexus_take_skip_bubble()) {
+        if (nexus_bubble_resolve_direct(&g_nexus_launch) && g_nexus_launch.game.title[0]) {
+            nexus_ui_set_font(pgf);
+            run_emulation_session(pgf);
+            return 0;
+        }
+        char app_param[1024];
+        memset(app_param, 0, sizeof(app_param));
+        if (sceAppMgrGetAppParam(app_param) >= 0 && strstr(app_param, "nx_")) {
+            nexus_ui_set_font(pgf);
+            if (nexus_bubble_resolve_launch(app_param, &g_nexus_launch) && g_nexus_launch.game.title[0]) {
+                run_emulation_session(pgf);
+                return 0;
+            }
+            draw_prep_status(nexus_tr(STR_WHD_ERROR), 0, 0, 100, pgf);
+            sceKernelDelayThread(1800000);
+        }
     }
 
     nexus_ensure_dirs();

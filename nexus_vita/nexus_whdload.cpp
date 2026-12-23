@@ -79,7 +79,7 @@ static int download_url_to_file(const char *url, const char *dest, const char *s
     st.last_pct = -1;
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "AmigaNexus/1.02 (PSVita)");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "AmigaNexus/1.03 (PSVita)");
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);

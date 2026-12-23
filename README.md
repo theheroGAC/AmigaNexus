@@ -1,6 +1,6 @@
-# AmigaNexus 1.02 (PS Vita)
+# AmigaNexus 1.03 (PS Vita)
 
-**AmigaNexus 1.02** (`AMGNXS001`) is a Commodore Amiga emulator for **PlayStation Vita** combining a **MAMEUI 3-pane desktop interface** with the **uae4arm-rpi / libretro** ARM JIT core (GPLv2) and the **VitaUAE-HD** PS Vita runtime backend, featuring static **SPS CAPSImg (`.ipf`)** support, **WHDLoad / LHA** with a built-in HTTPS downloader, **HDF / VHD / RDB**, **CD32 / CDTV**, crisp **Auto-Screen**, **UAE4ALL2-HD floppy-only drive audio**, and a **4-theme procedural virtual keyboard**.
+**AmigaNexus 1.03** (`AMGNXS001`) is a Commodore Amiga emulator for **PlayStation Vita** combining a **MAMEUI 3-pane desktop interface** with the **uae4arm-rpi / libretro** ARM JIT core (GPLv2) and the **VitaUAE-HD** PS Vita runtime backend, featuring static **SPS CAPSImg (`.ipf`)** support, **WHDLoad / LHA** with a built-in HTTPS downloader, **HDF / VHD / RDB**, **CD32 / CDTV**, crisp **Auto-Screen**, **UAE4ALL2-HD floppy-only drive audio**, selectable **TTF/OTF Fonts**, customizable **LiveArea Game Bubbles**, and a **4-theme procedural virtual keyboard**.
 
 > **Important:** No copyrighted Amiga Kickstart ROMs or games are included with AmigaNexus. You must provide your own legally dumped Kickstart ROMs (or Amiga Forever ROMs + `rom.key`).
 
@@ -9,7 +9,8 @@
 ## Key Features
 
 - **MAMEUI 3-Pane Desktop UI (`960x544`)**
-  - **3 live-switchable themes**: `MAMEUI Dark Pro`, `MAMEUI Classic Light`, `Amiga Workbench`.
+  - **Customizable Fonts & Adaptive UI Layout**: Choose between **`Vita System (PGF)`**, **`FreeSans (Arial)`**, **`Nimbus Bold`**, **`DejaVu Sans`**, **`DejaVu Mono`**, **`DejaVu Serif`**, or load custom `.ttf` / `.otf` fonts from `ux0:data/amiganexus/fonts/`, with **4 font sizes** (`8 pt`, `10 pt`, `12 pt`, `14 pt`) that automatically reflow list rows, modal rows, and auto-fit all labels and button bars so text never overlaps.
+  - **Live-switchable themes**: `MAMEUI Dark Pro`, `MAMEUI Classic Light`, `Amiga Workbench`.
   - **6 languages + Auto** (maps PS Vita system language): Italiano, English, Deutsch, Français, Español, Português.
   - **Crisp PS Vita vector button icons** (`Cross`, `Circle`, `Square`, `Triangle`, `L`, `R`, `SELECT`, `START`, `D-PAD`) across the bottom hint bar, modals, pause menu, and virtual keyboard.
   - Quick toolbar (`Library`, `Amiga/JIT`, `WHDLoad`, `Options`, `FTP`, `Theme`, `About/Credits`), live clock, battery percentage, and `JIT` status pill.
@@ -40,6 +41,7 @@
   - **In-Game Amiga LEDs & HUD**: `PWR`, `DF0`, `HD`, `CD`, `JIT`, `FF`, optional `FPS` counter, plus top-right **`TURBO`** indicator and toggle toast notification.
 
 - **Additional Features**
+  - **LiveArea Game Bubbles (WHDLoad / LHA / HDF)**: Create standalone direct-boot PS Vita LiveArea bubbles with per-game `128x128` 8-bit icons and customizable LiveArea artwork (`Auto Cover/Boing`, `Full Cover Zoom`, `Boing Ball + Title`, or custom `.png`/`.jpg` icons and backgrounds), toggleable format badge, custom LiveArea title via Vita OSK, and live progress bar during creation. Launches straight into the game with zero app-switching prompts.
   - **5 Save State slots** per game (`ux0:data/amiganexus/savestates/`).
   - **Full Virtual Keyboard** (`Amiga 500`, `Amiga 1200`, `Workbench 1.3`, `CDTV`, with DE/FR key layouts, Numpad, sticky modifiers, `L` top/bottom toggle, `R` 4-step transparency, and `L+R` reset).
   - **Built-in Wi-Fi FTP Server** (`ux0:` and `uma0:`, port `1337`), automatically stopped before emulation starts.
@@ -144,7 +146,7 @@ AmigaNexus/
 ├── libretro/          (libretro core wrapper, headers & libco)
 ├── capsimg/           (SPS CAPSImg static library sources & LICENCE.txt)
 ├── deps/              (codec/support headers: FLAC, libxml, mpeg2dec, mpg123)
-├── data/              (floppy_drive.ogg audio, UI font & legacy icons)
+├── data/              (floppy_drive.ogg audio, bundled open-source TTF/OTF fonts & legacy icons)
 ├── conf/              (empty placeholder folder)
 ├── kickstarts/        (empty placeholder folder — no ROMs included)
 ├── savestates/        (empty placeholder folder)
@@ -165,15 +167,15 @@ Upload compiled binaries (`AmigaNexus.vpk`) under **GitHub Releases** rather tha
 
 ## Credits & License (GPLv2)
 
-AmigaNexus 1.02 is licensed under the **GNU General Public License v2 (GPLv2)** (see [COPYING](COPYING)) and gratefully acknowledges all upstream authors and projects that made it possible:
+AmigaNexus 1.03 is licensed under the **GNU General Public License v2 (GPLv2)** (see [COPYING](COPYING)) and gratefully acknowledges all upstream authors and projects that made it possible:
 
 - **VitaUAE-HD Author**: **radi7777** ([github.com/radi7777/VitaUAE-HD](https://github.com/radi7777/VitaUAE-HD)) — PS Vita backend runtime (threading, ARM JIT memory management, Picasso96 RTG video, `bsdsocket.library`, dynamic VHD/HDF blockfile I/O, WHDLoad runtime, and Auto-Screen crop foundation)
 - **libretro Team & Contributors**: **libretro** ([github.com/libretro](https://github.com/libretro)) — `libretro` API, `uae4arm` libretro core wrapper (`libretro/core`, `libco`), and `libretro-thumbnails` cover artwork integration
 - **uae4arm / uae4arm-rpi Authors**: **TomB**, **Chips-fr** ([github.com/Chips-fr/uae4arm-rpi](https://github.com/Chips-fr/uae4arm-rpi)), **r-type**, and all **uae4arm** contributors
-- **AmigaNexus 1.02 & UAE4ALL2-HD**: **theheroGAC** (MAMEUI 3-pane PS Vita interface, vector button icons, WHDLoad/LHA downloader UI, virtual keyboards, FTP server, multi-language & theme system, `UAE4ALL2-HD` Vita enhancements)
+- **AmigaNexus 1.03 & UAE4ALL2-HD**: **theheroGAC** (MAMEUI 3-pane PS Vita interface, vector button icons, WHDLoad/LHA downloader UI, customizable LiveArea Bubbles, TTF/OTF font engine, virtual keyboards, FTP server, multi-language & theme system, `UAE4ALL2-HD` Vita enhancements)
 - **UAE / WinUAE Core Authors**: **Bernd Schmidt**, **Toni Wilen**, and contributors
 - **Original UAE4ALL / UAE4ALL2**: **Chui**, **john4p**, **TomB**, **notaz**, **Bernd Schneider**, **Pickle**, **smoku**, **AnotherGuest**, **Anonymous engineer**, **finkel**, **Lubomyr**, **pelya**
 - **PS Vita & Switch UAE Ports**: **Cpasjuste** (original PS Vita UAE4ALL port, SDL-Vita, shaders) and **rsn8887** ([github.com/rsn8887/uae4all2](https://github.com/rsn8887/uae4all2))
 - **Virtual Keyboards, Fonts, Shaders & Vita Libraries**: **ScHlAuChi**, **wronghands**, **CrashMidnick**, **Xerpi** & **frangarCJ** (`vita2d`, `libftpvita`), **Timothy Lottes**, **Hyllian (Sergio Moreira)**, **Andrea Mazzoleni** (Scale2x), **Gigaherz**
-- **Toolchain, WHDLoad, IPF Preservation & Libraries**: **The VitaSDK Team** ([vitasdk.org](https://vitasdk.org)), **Software Preservation Society (SPS) / KryoFlux** (`CAPSImg`, see [capsimg/LICENCE.txt](capsimg/LICENCE.txt)), **Bert Jahn (Wepl)** (`whdload.de`), **Aminet** (`skick346`, `aminet.net`), `libvorbis`, `libogg`, `libcurl`, `libarchive`, `libpng`, `libjpeg`, `zlib`
+- **Toolchain, WHDLoad, IPF Preservation & Fonts**: **The VitaSDK Team** ([vitasdk.org](https://vitasdk.org)), **Software Preservation Society (SPS) / KryoFlux** (`CAPSImg`, see [capsimg/LICENCE.txt](capsimg/LICENCE.txt)), **Bert Jahn (Wepl)** (`whdload.de`), **Aminet** (`skick346`, `aminet.net`), **GNU FreeFont (`FreeSans`)**, **URW++ (`Nimbus Sans`)**, **DejaVu Fonts**, `libvorbis`, `libogg`, `libcurl`, `libarchive`, `libpng`, `libjpeg`, `zlib`
 - **Tribute**: **Jay Miner**, **Dave Needle**, **RJ Mical**, and the entire **Amiga** & **PS Vita Homebrew** community!
