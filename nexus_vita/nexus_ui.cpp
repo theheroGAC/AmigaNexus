@@ -581,7 +581,7 @@ static int g_pause_disk_drv = 0;
 static int g_pause_disk_sel = 0;
 static int g_pause_disk_scroll = 0;
 
-static const int PAUSE_TOTAL_ROWS = 19;
+static const int PAUSE_TOTAL_ROWS = 29;
 static const float g_tb_x[7] = { 164.0f, 248.0f, 344.0f, 434.0f, 518.0f, 574.0f, 638.0f };
 static const float g_tb_w[7] = {  80.0f,  92.0f,  86.0f,  80.0f,  52.0f,  60.0f, 122.0f };
 
@@ -991,7 +991,7 @@ static void open_bubble_modal(int game_idx)
         return;
     NexusGameEntry *g = &g_nexus_games[game_idx];
     if (!nexus_bubble_supported(g)) {
-        nexus_ui_toast("WHDLoad / LHA / HDF only", 2000);
+        nexus_ui_toast("WHDLoad / LHA / HDF / ADF / CD32 only", 2000);
         return;
     }
     g_bubble_game_idx = game_idx;
@@ -1332,6 +1332,20 @@ static const char *btn_name(int b)
     }
 }
 
+static const char *key_name(int k)
+{
+    static const char *const names[NEXUS_KEY_COUNT] = {
+        "OFF", "Space", "Return", "Esc", "Tab", "Backspace", "Delete",
+        "Up", "Down", "Left", "Right",
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10",
+        "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+        "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"
+    };
+    if (k < 0 || k >= NEXUS_KEY_COUNT)
+        return "OFF";
+    return names[k];
+}
+
 static int adjust_opt_row(int row, int dir)
 {
     switch (row) {
@@ -1378,40 +1392,53 @@ static int adjust_opt_row(int row, int dir)
     case 10: g_nexus_settings.floppy_sound = !g_nexus_settings.floppy_sound; break;
     case 11: g_nexus_settings.turbo_default = !g_nexus_settings.turbo_default; break;
     case 12: g_nexus_settings.touch_mouse = !g_nexus_settings.touch_mouse; break;
-    case 13: g_nexus_settings.joy_swap = !g_nexus_settings.joy_swap; break;
-    case 14: g_nexus_settings.vkbd_theme = (g_nexus_settings.vkbd_theme + dir + NEXUS_VKBD_THEME_COUNT) % NEXUS_VKBD_THEME_COUNT; break;
-    case 15: g_nexus_settings.vkbd_lang = (g_nexus_settings.vkbd_lang + dir + NEXUS_LANG_COUNT) % NEXUS_LANG_COUNT; break;
-    case 16: {
+    case 13: g_nexus_settings.rear_touch = !g_nexus_settings.rear_touch; break;
+    case 14: g_nexus_settings.joy_swap = !g_nexus_settings.joy_swap; break;
+    case 15: g_nexus_settings.vkbd_theme = (g_nexus_settings.vkbd_theme + dir + NEXUS_VKBD_THEME_COUNT) % NEXUS_VKBD_THEME_COUNT; break;
+    case 16: g_nexus_settings.vkbd_lang = (g_nexus_settings.vkbd_lang + dir + NEXUS_LANG_COUNT) % NEXUS_LANG_COUNT; break;
+    case 17: {
         int cur = nexus_detect_ctrl_preset(g_nexus_settings.map_fire1, g_nexus_settings.map_fire2, g_nexus_settings.map_up_jump, g_nexus_settings.map_space);
         int nxt = (cur + (dir == 0 ? 1 : dir) + 3) % 3;
         nexus_apply_ctrl_preset(&g_nexus_settings.map_fire1, &g_nexus_settings.map_fire2, &g_nexus_settings.map_up_jump, &g_nexus_settings.map_space, nxt);
         break;
     }
-    case 17: g_nexus_settings.map_fire1 = (g_nexus_settings.map_fire1 + dir + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT; break;
-    case 18: g_nexus_settings.map_fire2 = (g_nexus_settings.map_fire2 + dir + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT; break;
-    case 19: g_nexus_settings.map_up_jump = (g_nexus_settings.map_up_jump + dir + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT; break;
-    case 20: g_nexus_settings.map_space = (g_nexus_settings.map_space + dir + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT; break;
-    case 21:
+    case 18: g_nexus_settings.map_fire1 = (g_nexus_settings.map_fire1 + dir + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT; break;
+    case 19: g_nexus_settings.map_fire2 = (g_nexus_settings.map_fire2 + dir + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT; break;
+    case 20: g_nexus_settings.map_up_jump = (g_nexus_settings.map_up_jump + dir + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT; break;
+    case 21: g_nexus_settings.map_space = (g_nexus_settings.map_space + dir + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT; break;
+    case 22: g_nexus_settings.map_mouse_l = (g_nexus_settings.map_mouse_l + dir + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT; break;
+    case 23: g_nexus_settings.map_mouse_r = (g_nexus_settings.map_mouse_r + dir + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT; break;
+    case 24:
+    case 25:
+    case 26:
+    case 27:
+    case 28:
+    case 29: {
+        int b = row - 24;
+        g_nexus_settings.map_keys[b] = (g_nexus_settings.map_keys[b] + dir + NEXUS_KEY_COUNT) % NEXUS_KEY_COUNT;
+        break;
+    }
+    case 30:
         if (dir == 0) {
             g_br_target = 1;
             load_browser_dir("ux0:data");
             g_modal = MODAL_BROWSER;
         }
         break;
-    case 22:
+    case 31:
         if (dir == 0) {
             g_br_target = 2;
             load_browser_dir("ux0:data");
             g_modal = MODAL_BROWSER;
         }
         break;
-    case 23:
+    case 32:
         nexus_scan_library();
         rebuild_filter();
         nexus_ui_toast(nexus_tr(STR_READY), 1500);
         g_modal = MODAL_NONE;
         break;
-    case 24:
+    case 33:
         nexus_settings_save();
         return NEXUS_ACT_QUIT_LIVEAREA;
     default: break;
@@ -1671,7 +1698,7 @@ static int nexus_ui_run_frame_inner(uint32_t newly_pressed, uint32_t held, int l
     }
 
     if (g_modal == MODAL_OPTIONS) {
-        const int max_rows = 25;
+        const int max_rows = 34;
         int mvis = ui_modal_vis_rows();
         if (nav_dy != 0) {
             g_modal_sel = (g_modal_sel + nav_dy + max_rows) % max_rows;
@@ -1679,7 +1706,7 @@ static int nexus_ui_run_frame_inner(uint32_t newly_pressed, uint32_t held, int l
             if (g_modal_sel >= g_modal_scroll + mvis) g_modal_scroll = g_modal_sel - (mvis - 1);
         }
         if (nav_dx != 0) return adjust_opt_row(g_modal_sel, nav_dx);
-        if (newly_pressed & SCE_CTRL_CROSS) return adjust_opt_row(g_modal_sel, (g_modal_sel == 4 || g_modal_sel == 21 || g_modal_sel == 22) ? 0 : 1);
+        if (newly_pressed & SCE_CTRL_CROSS) return adjust_opt_row(g_modal_sel, (g_modal_sel == 4 || g_modal_sel == 30 || g_modal_sel == 31) ? 0 : 1);
         if (newly_pressed & SCE_CTRL_CIRCLE) g_modal = MODAL_NONE;
         return NEXUS_ACT_NONE;
     }
@@ -1937,12 +1964,12 @@ static int nexus_ui_run_frame_inner(uint32_t newly_pressed, uint32_t held, int l
             g_sel = 0;
             g_scroll = 0;
             rebuild_filter();
-        } else if (tx >= 172 && tx < 690 && ty >= 64 && ty < 88) {
+        } else if (tx >= 172 && tx < 560 && ty >= 64 && ty < 88) {
             int az = -1;
-            if (tx < 204) az = 0;
-            else if (tx < 222) az = 1;
+            if (tx < 203) az = 0;
+            else if (tx < 219) az = 1;
             else {
-                int idx = 2 + (tx - 222) / 18;
+                int idx = 2 + (tx - 219) / 13;
                 if (idx >= 2 && idx < 28) az = idx;
             }
             if (az >= 0) {
@@ -1953,7 +1980,7 @@ static int nexus_ui_run_frame_inner(uint32_t newly_pressed, uint32_t held, int l
                 g_scroll = 0;
                 rebuild_filter();
             }
-        } else if (tx >= 174 && tx < 690 && ty >= 90 && ty < 486) {
+        } else if (tx >= 172 && tx < 560 && ty >= 90 && ty < 486) {
             g_focus_zone = 0;
             int lvis = ui_list_vis_rows();
             float rh = ui_list_row_h();
@@ -1974,19 +2001,19 @@ static int nexus_ui_run_frame_inner(uint32_t newly_pressed, uint32_t held, int l
                 }
                 g_sel = row;
             }
-        } else if (tx >= 706 && tx < 946 && g_filtered_count > 0 && nexus_bubble_supported(&g_nexus_games[g_filtered[g_sel]]) && ty >= 210 && ty < 240) {
+        } else if (tx >= 596 && tx < 944 && g_filtered_count > 0 && nexus_bubble_supported(&g_nexus_games[g_filtered[g_sel]]) && ty >= 280 && ty < 304) {
             char msg[128];
             nexus_cover_download(&g_nexus_games[g_filtered[g_sel]], msg, sizeof(msg));
             nexus_ui_toast(msg, 2200);
             ensure_cover_loaded(&g_nexus_games[g_filtered[g_sel]]);
-        } else if (tx >= 706 && tx < 946 && g_filtered_count > 0 && nexus_bubble_supported(&g_nexus_games[g_filtered[g_sel]]) && ty >= 240 && ty <= 272) {
+        } else if (tx >= 596 && tx < 944 && g_filtered_count > 0 && nexus_bubble_supported(&g_nexus_games[g_filtered[g_sel]]) && ty >= 308 && ty < 332) {
             open_bubble_modal(g_filtered[g_sel]);
-        } else if (tx >= 706 && tx < 944 && ty >= 228 && ty < 268 && g_filtered_count > 0 && !nexus_bubble_supported(&g_nexus_games[g_filtered[g_sel]])) {
+        } else if (tx >= 596 && tx < 944 && ty >= 280 && ty < 306 && g_filtered_count > 0 && !nexus_bubble_supported(&g_nexus_games[g_filtered[g_sel]])) {
             char msg[128];
             nexus_cover_download(&g_nexus_games[g_filtered[g_sel]], msg, sizeof(msg));
             nexus_ui_toast(msg, 2200);
             ensure_cover_loaded(&g_nexus_games[g_filtered[g_sel]]);
-        } else if (tx >= 706 && tx < 944 && ty >= 458 && ty < 504 && g_filtered_count > 0) {
+        } else if (tx >= 596 && tx < 944 && ty >= 460 && ty < 500 && g_filtered_count > 0) {
             int gi = g_filtered[g_sel];
             if ((g_nexus_games[gi].format == NEXUS_FMT_WHDLOAD || g_nexus_games[gi].format == NEXUS_FMT_LHA) && !nexus_whdload_has_sys()) {
                 g_modal = MODAL_WHDLOAD;
@@ -2081,7 +2108,7 @@ static void draw_toolbar(const UiPalette *p)
 {
     draw_box(0, 0, 960, 36, p->toolbar, p->border, p->border_light);
     uint32_t title_col = (g_nexus_settings.theme == NEXUS_THEME_WB) ? 0xFF000000u : p->accent;
-    draw_fitted_left(8.0f, 25.0f, 152.0f, title_col, 0.90f, "AMIGANEXUS 1.03");
+    draw_fitted_left(8.0f, 25.0f, 152.0f, title_col, 0.90f, "AMIGANEXUS 1.04");
 
     const char *btns[7] = {
         nexus_tr(STR_TB_LIBRARY),
@@ -2162,28 +2189,28 @@ static void draw_categories(const UiPalette *p)
 
 static void draw_game_list(const UiPalette *p)
 {
-    draw_box(170, 40, 522, 466, p->panel, p->border, p->border_light);
-    vita2d_draw_rectangle(171, 41, 520, 22, p->header);
+    draw_box(170, 40, 408, 466, p->panel, p->border, p->border_light);
+    vita2d_draw_rectangle(171, 41, 406, 22, p->header);
     uint32_t htc = (g_nexus_settings.theme == NEXUS_THEME_WB) ? 0xFF000000u : p->text;
-    draw_fitted_left(178.0f, 58.0f, 140.0f, htc, 0.76f, nexus_tr(STR_COL_TITLE));
-    draw_fitted_centered(526.0f, 58.0f, 56.0f, htc, 0.74f, nexus_tr(STR_COL_FMT));
-    draw_fitted_centered(586.0f, 58.0f, 52.0f, htc, 0.74f, nexus_tr(STR_COL_DISKS));
-    draw_fitted_centered(640.0f, 58.0f, 46.0f, htc, 0.74f, nexus_tr(STR_COL_FAV));
+    draw_fitted_left(176.0f, 58.0f, 250.0f, htc, 0.76f, nexus_tr(STR_COL_TITLE));
+    draw_fitted_centered(438.0f, 58.0f, 46.0f, htc, 0.66f, nexus_tr(STR_COL_FMT));
+    draw_fitted_centered(494.0f, 58.0f, 40.0f, htc, 0.66f, nexus_tr(STR_COL_DISKS));
+    draw_fitted_centered(540.0f, 58.0f, 30.0f, htc, 0.66f, nexus_tr(STR_COL_FAV));
 
     if (g_search[0]) {
         char st[96];
         snprintf(st, sizeof(st), "[%s]", g_search);
-        float ts = fit_scale_for_width(g_pgf, 0.76f, 140.0f, nexus_tr(STR_COL_TITLE));
+        float ts = fit_scale_for_width(g_pgf, 0.76f, 150.0f, nexus_tr(STR_COL_TITLE));
         int title_w = (g_pgf || g_ttf) ? nexus_font_width(g_pgf, ts, nexus_tr(STR_COL_TITLE)) : 60;
-        float avail = 520.0f - (184.0f + (float)title_w);
+        float avail = 402.0f - (184.0f + (float)title_w);
         if (avail > 40.0f)
-            draw_fitted_right(520.0f, 58.0f, avail, p->accent, 0.68f, st);
+            draw_fitted_right(402.0f, 58.0f, avail, p->accent, 0.64f, st);
     }
 
-    vita2d_draw_rectangle(172, 64, 518, 22, p->panel_alt);
+    vita2d_draw_rectangle(172, 64, 384, 22, p->panel_alt);
     for (int a = 0; a < 28; a++) {
-        float ax = (a == 0) ? 172.0f : (a == 1 ? 204.0f : 222.0f + (a - 2) * 18.0f);
-        float aw = (a == 0) ? 31.0f : 17.0f;
+        float ax = (a == 0) ? 172.0f : (a == 1 ? 203.0f : 219.0f + (a - 2) * 13.0f);
+        float aw = (a == 0) ? 30.0f : (a == 1 ? 15.0f : 12.0f);
         int is_filt = (a == g_az_filter);
         int is_foc = (g_focus_zone == 1 && a == g_az_cursor);
         if (is_filt || is_foc) {
@@ -2194,18 +2221,18 @@ static void draw_game_list(const UiPalette *p)
         else if (a == 1) snprintf(lbl, sizeof(lbl), "#");
         else snprintf(lbl, sizeof(lbl), "%c", 'A' + a - 2);
         uint32_t lc = (is_filt || is_foc) ? 0xFFFFFFFFu : p->text_dim;
-        draw_fitted_centered(ax, 80.0f, aw, lc, 0.66f, lbl);
+        draw_fitted_centered(ax, 80.0f, aw, lc, 0.58f, lbl);
     }
 
     if (g_filtered_count == 0) {
-        draw_fitted_left(194.0f, 136.0f, 470.0f, p->text_dim, ui_list_scale(), nexus_tr(STR_NO_GAMES));
+        draw_fitted_left(194.0f, 136.0f, 360.0f, p->text_dim, ui_list_scale(), nexus_tr(STR_NO_GAMES));
         return;
     }
 
     int lvis = ui_list_vis_rows();
     float rh = ui_list_row_h();
     float lsc = ui_list_scale();
-    float bsc = lsc > 0.88f ? 0.84f : (lsc * 0.84f);
+    float bsc = lsc > 0.88f ? 0.80f : (lsc * 0.80f);
     float base_off = rh * 0.68f;
 
     for (int r = 0; r < lvis; r++) {
@@ -2217,10 +2244,10 @@ static void draw_game_list(const UiPalette *p)
         float row_box_h = rh - 1.5f;
         int is_sel = (g_focus_zone == 0 && idx == g_sel);
         uint32_t bg = is_sel ? p->sel_bg : ((r & 1) ? p->row_b : p->row_a);
-        vita2d_draw_rectangle(172, y, 506, row_box_h, bg);
+        vita2d_draw_rectangle(172, y, 386, row_box_h, bg);
 
         char tbuf[128];
-        fit_truncate_text(g->title, tbuf, sizeof(tbuf), lsc, 340.0f);
+        fit_truncate_text(g->title, tbuf, sizeof(tbuf), lsc, 240.0f);
         uint32_t tc = is_sel ? p->sel_txt : p->text;
         nexus_font_draw(g_pgf, 178, (int)(y + base_off), tc, lsc, tbuf);
 
@@ -2229,17 +2256,17 @@ static void draw_game_list(const UiPalette *p)
         if (bh < 18.0f) bh = 18.0f;
         if (bh > 26.0f) bh = 26.0f;
         float by = y + (row_box_h - bh) * 0.5f;
-        vita2d_draw_rectangle(528, by, 52, bh, fcol);
+        vita2d_draw_rectangle(436, by, 48, bh, fcol);
         const char *tag = nexus_format_tag(g->format);
-        draw_fitted_centered(528.0f, by + bh * 0.72f, 52.0f, 0xFFFFFFFFu, bsc, tag);
+        draw_fitted_centered(436.0f, by + bh * 0.72f, 48.0f, 0xFFFFFFFFu, bsc, tag);
 
         if (g->disk_count > 1) {
             char dtxt[12];
             snprintf(dtxt, sizeof(dtxt), "%dD", g->disk_count);
-            draw_fitted_centered(586.0f, y + base_off, 52.0f, tc, bsc + 0.06f, dtxt);
+            draw_fitted_centered(494.0f, y + base_off, 40.0f, tc, bsc + 0.06f, dtxt);
         }
         if (g->is_favorite) {
-            draw_fitted_centered(640.0f, y + base_off + 1.0f, 46.0f, is_sel ? p->sel_txt : 0xFF33D7FFu, lsc + 0.08f, "*");
+            draw_fitted_centered(540.0f, y + base_off + 1.0f, 30.0f, is_sel ? p->sel_txt : 0xFF33D7FFu, lsc + 0.08f, "*");
         }
     }
 
@@ -2249,17 +2276,17 @@ static void draw_game_list(const UiPalette *p)
         if (thumb_h < 22.0f) thumb_h = 22.0f;
         float max_scr = (float)(g_filtered_count - lvis);
         float thumb_y = 90.0f + (bar_h - thumb_h) * ((float)g_scroll / max_scr);
-        vita2d_draw_rectangle(680, 90, 9, bar_h, p->panel_alt);
-        vita2d_draw_rectangle(680, thumb_y, 9, thumb_h, p->accent);
+        vita2d_draw_rectangle(562, 90, 8, bar_h, p->panel_alt);
+        vita2d_draw_rectangle(562, thumb_y, 8, thumb_h, p->accent);
     }
 }
 
 static void draw_inspector(const UiPalette *p)
 {
-    draw_box(696, 40, 260, 466, p->panel, p->border, p->border_light);
-    vita2d_draw_rectangle(697, 41, 258, 22, p->header);
+    draw_box(584, 40, 372, 466, p->panel, p->border, p->border_light);
+    vita2d_draw_rectangle(585, 41, 370, 22, p->header);
     uint32_t htc = (g_nexus_settings.theme == NEXUS_THEME_WB) ? 0xFF000000u : p->text;
-    draw_fitted_left(704.0f, 58.0f, 244.0f, htc, 0.74f, "PREVIEW & AUDIT");
+    draw_fitted_left(592.0f, 58.0f, 356.0f, htc, 0.74f, "PREVIEW & AUDIT");
 
     if (g_filtered_count == 0) {
         return;
@@ -2267,40 +2294,40 @@ static void draw_inspector(const UiPalette *p)
 
     NexusGameEntry *g = &g_nexus_games[g_filtered[g_sel]];
     int has_bbl = nexus_bubble_supported(g);
-    float cov_h = has_bbl ? 138.0f : 156.0f;
+    float cov_h = 206.0f;
 
-    draw_box(706, 68, 240, cov_h, 0xFF0D0E12u, p->border, p->border_light);
+    draw_box(596, 68, 348, cov_h, 0xFF0D0E12u, p->border, p->border_light);
     if (g_cover_tex) {
         float tw = (float)vita2d_texture_get_width(g_cover_tex);
         float th = (float)vita2d_texture_get_height(g_cover_tex);
-        float sx = 236.0f / tw;
+        float sx = 344.0f / tw;
         float sy = (cov_h - 4.0f) / th;
         float sc = sx < sy ? sx : sy;
         float dw = tw * sc;
         float dh = th * sc;
-        vita2d_draw_texture_scale(g_cover_tex, 708.0f + (236.0f - dw) * 0.5f, 70.0f + (cov_h - 4.0f - dh) * 0.5f, sc, sc);
+        vita2d_draw_texture_scale(g_cover_tex, 598.0f + (344.0f - dw) * 0.5f, 70.0f + (cov_h - 4.0f - dh) * 0.5f, sc, sc);
     } else {
-        draw_fitted_centered(706.0f, 68.0f + cov_h * 0.53f, 240.0f, 0xFF7D8590u, ui_insp_scale() + 0.06f, nexus_tr(STR_COVER_NONE));
+        draw_fitted_centered(596.0f, 68.0f + cov_h * 0.53f, 348.0f, 0xFF7D8590u, ui_insp_scale() + 0.1f, nexus_tr(STR_COVER_NONE));
     }
 
-    float y = 278.0f;
+    float y = 350.0f;
     if (has_bbl) {
-        draw_box(706, 212, 240, 26, p->toolbar_btn, p->border, p->border_light);
-        draw_fitted_centered(706.0f, 229.0f, 240.0f, p->text, ui_insp_scale(), nexus_tr(STR_DOWNLOAD_COVER));
+        draw_box(596, 280, 348, 24, 0xFFE0E0E0u, p->border, p->border_light);
+        draw_fitted_centered(596.0f, 297.0f, 348.0f, 0xFF000000u, ui_insp_scale(), nexus_tr(STR_DOWNLOAD_COVER));
 
         char btid[16] = {0};
         int inst = nexus_bubble_is_installed(g, btid, sizeof(btid));
-        draw_box(706, 242, 240, 26, p->toolbar_btn, inst ? p->ok : p->accent, inst ? p->ok : p->border_light);
+        draw_box(596, 308, 348, 24, 0xFFE0E0E0u, inst ? p->ok : p->accent, inst ? p->ok : p->border_light);
         char blbl[64];
         if (inst)
             snprintf(blbl, sizeof(blbl), "%s [%s]", nexus_tr(STR_BUBBLE_BTN), btid);
         else
             snprintf(blbl, sizeof(blbl), "%s", nexus_tr(STR_BUBBLE_BTN));
-        draw_fitted_centered(706.0f, 259.0f, 240.0f, inst ? p->ok : p->accent, ui_insp_scale(), blbl);
-        y = 288.0f;
+        draw_fitted_centered(596.0f, 325.0f, 348.0f, 0xFF000000u, ui_insp_scale(), blbl);
     } else {
-        draw_box(706, 230, 240, 28, p->toolbar_btn, p->border, p->border_light);
-        draw_fitted_centered(706.0f, 249.0f, 240.0f, p->text, ui_insp_scale(), nexus_tr(STR_DOWNLOAD_COVER));
+        draw_box(596, 280, 348, 26, 0xFFE0E0E0u, p->border, p->border_light);
+        draw_fitted_centered(596.0f, 298.0f, 348.0f, 0xFF000000u, ui_insp_scale(), nexus_tr(STR_DOWNLOAD_COVER));
+        y = 326.0f;
     }
 
     NexusHardwareCfg hw;
@@ -2314,46 +2341,46 @@ static void draw_inspector(const UiPalette *p)
     }
 
     float isc = ui_insp_scale();
-    float lstep = 20.5f + (float)ui_fsize_idx() * 1.6f;
+    float lstep = 16.5f + (float)ui_fsize_idx() * 1.2f;
     char line[128];
-    fit_truncate_text(g->title, line, sizeof(line), isc + 0.06f, 236.0f);
-    nexus_font_draw(g_pgf, 708, (int)y, p->accent, isc + 0.06f, line); y += lstep + 3.0f;
+    fit_truncate_text(g->title, line, sizeof(line), isc + 0.06f, 340.0f);
+    nexus_font_draw(g_pgf, 600, (int)y, p->accent, isc + 0.06f, line); y += lstep + 3.0f;
 
-    if (y <= 442.0f) {
+    if (y <= 448.0f) {
         snprintf(line, sizeof(line), "%s: %s", nexus_tr(STR_AUDIT_PROFILE), nexus_format_tag(g->format));
-        draw_fitted_left(708.0f, y, 236.0f, p->text, isc, line); y += lstep;
+        draw_fitted_left(600.0f, y, 344.0f, p->text, isc, line); y += lstep;
     }
-    if (y <= 442.0f) {
+    if (y <= 448.0f) {
         snprintf(line, sizeof(line), "%s: %d %s", nexus_tr(STR_AUDIT_CPU), hw.cpu_model, hw.jit_enable ? "JIT" : "");
-        draw_fitted_left(708.0f, y, 236.0f, p->text, isc, line); y += lstep;
+        draw_fitted_left(600.0f, y, 344.0f, p->text, isc, line); y += lstep;
     }
-    if (y <= 442.0f) {
+    if (y <= 448.0f) {
         snprintf(line, sizeof(line), "%s: %dK C / %dM Z3 / %dM RTG", nexus_tr(STR_AUDIT_RAM), hw.chip_kb, hw.z3_mb, hw.rtg_mb);
-        draw_fitted_left(708.0f, y, 236.0f, p->text_dim, isc - 0.04f, line); y += lstep;
+        draw_fitted_left(600.0f, y, 344.0f, p->text_dim, isc - 0.04f, line); y += lstep;
     }
     int kick_ok = nexus_kick_ok_for_game(g, &hw);
-    if (y <= 442.0f) {
+    if (y <= 448.0f) {
         snprintf(line, sizeof(line), "%s: %s", nexus_tr(STR_AUDIT_KICK), kick_ok ? nexus_tr(STR_READY) : nexus_tr(STR_MISSING));
-        draw_fitted_left(708.0f, y, 236.0f, kick_ok ? p->ok : p->bad, isc, line); y += lstep;
+        draw_fitted_left(600.0f, y, 344.0f, kick_ok ? p->ok : p->bad, isc, line); y += lstep;
     }
-    if (y <= 442.0f && (g->format == NEXUS_FMT_WHDLOAD || g->format == NEXUS_FMT_LHA)) {
+    if (y <= 448.0f && (g->format == NEXUS_FMT_WHDLOAD || g->format == NEXUS_FMT_LHA)) {
         int whd_ok = nexus_whdload_has_sys() && nexus_whdload_has_skick();
         snprintf(line, sizeof(line), "%s: %s", nexus_tr(STR_AUDIT_WHD), whd_ok ? nexus_tr(STR_READY) : nexus_tr(STR_MISSING));
-        draw_fitted_left(708.0f, y, 236.0f, whd_ok ? p->ok : p->bad, isc, line); y += lstep;
-    } else if (y <= 442.0f && g->format == NEXUS_FMT_HDF) {
+        draw_fitted_left(600.0f, y, 344.0f, whd_ok ? p->ok : p->bad, isc, line); y += lstep;
+    } else if (y <= 448.0f && g->format == NEXUS_FMT_HDF) {
         snprintf(line, sizeof(line), "HDF: %s", g->is_rdb_hdf ? "RDB Auto" : "Single-Part");
-        draw_fitted_left(708.0f, y, 236.0f, p->ok, isc, line); y += lstep;
-    } else if (y <= 442.0f && g->format == NEXUS_FMT_IPF) {
-        draw_fitted_left(708.0f, y, 236.0f, p->ok, isc, "IPF: SPS CAPSImg Ready");
+        draw_fitted_left(600.0f, y, 344.0f, p->ok, isc, line); y += lstep;
+    } else if (y <= 448.0f && g->format == NEXUS_FMT_IPF) {
+        draw_fitted_left(600.0f, y, 344.0f, p->ok, isc, "IPF: SPS CAPSImg Ready");
         y += lstep;
     }
 
-    if (g->has_profile && y <= 442.0f) {
-        draw_fitted_left(708.0f, y, 236.0f, p->accent, isc - 0.04f, "Profilo personalizzato attivo");
+    if (g->has_profile && y <= 448.0f) {
+        draw_fitted_left(600.0f, y, 344.0f, p->accent, isc - 0.04f, "Profilo personalizzato attivo");
     }
 
-    draw_box(706, 460, 240, 38, p->sel_bg, p->border, p->border_light);
-    draw_fitted_centered(706.0f, 486.0f, 240.0f, p->sel_txt, 0.94f, nexus_tr(STR_PLAY));
+    draw_box(596, 460, 348, 38, p->sel_bg, p->border, p->border_light);
+    draw_fitted_centered(596.0f, 486.0f, 348.0f, p->sel_txt, 0.94f, nexus_tr(STR_PLAY));
 }
 
 static void draw_bottom_bar(const UiPalette *p)
@@ -2486,16 +2513,19 @@ static void draw_opt_modal(const UiPalette *p)
 {
     draw_modal_shell(p, nexus_tr(STR_OPT_TITLE), 110, 46, 740, 452);
 
-    const char *labels[25] = {
+    const char *labels[34] = {
         nexus_tr(STR_OPT_LANGUAGE), nexus_tr(STR_OPT_THEME), nexus_tr(STR_OPT_FONT_TYPE),
         nexus_tr(STR_OPT_FONT_SIZE), nexus_tr(STR_OPT_CUSTOM_FONT), nexus_tr(STR_OPT_PICTURE),
         nexus_tr(STR_OPT_FILTER), nexus_tr(STR_OPT_SCANLINES), nexus_tr(STR_OPT_LEDS),
         nexus_tr(STR_OPT_FPS), nexus_tr(STR_OPT_FLOPPY_SOUND), nexus_tr(STR_OPT_TURBO_MODE),
-        nexus_tr(STR_OPT_TOUCH_MOUSE), nexus_tr(STR_OPT_JOY_SWAP), nexus_tr(STR_OPT_VKBD_THEME),
-        nexus_tr(STR_OPT_VKBD_LANG), "Control Preset",
-        nexus_tr(STR_OPT_FIRE1), nexus_tr(STR_OPT_FIRE2),
-        nexus_tr(STR_OPT_UP_JUMP), nexus_tr(STR_OPT_SPACE_BTN), nexus_tr(STR_OPT_CUSTOM_DIR),
-        nexus_tr(STR_OPT_KICK_DIR), nexus_tr(STR_OPT_RESCAN), nexus_tr(STR_OPT_QUIT_LIVEAREA)
+        nexus_tr(STR_OPT_TOUCH_MOUSE), nexus_tr(STR_OPT_REAR_TOUCH), nexus_tr(STR_OPT_JOY_SWAP),
+        nexus_tr(STR_OPT_VKBD_THEME), nexus_tr(STR_OPT_VKBD_LANG), "Control Preset",
+        nexus_tr(STR_OPT_FIRE1), nexus_tr(STR_OPT_FIRE2), nexus_tr(STR_OPT_UP_JUMP),
+        nexus_tr(STR_OPT_SPACE_BTN), nexus_tr(STR_OPT_MOUSE_L), nexus_tr(STR_OPT_MOUSE_R),
+        nexus_tr(STR_OPT_KEY_CROSS), nexus_tr(STR_OPT_KEY_CIRCLE), nexus_tr(STR_OPT_KEY_SQUARE),
+        nexus_tr(STR_OPT_KEY_TRIANGLE), nexus_tr(STR_OPT_KEY_L), nexus_tr(STR_OPT_KEY_R),
+        nexus_tr(STR_OPT_CUSTOM_DIR), nexus_tr(STR_OPT_KICK_DIR), nexus_tr(STR_OPT_RESCAN),
+        nexus_tr(STR_OPT_QUIT_LIVEAREA)
     };
     int mvis = ui_modal_vis_rows();
     float mrh = ui_modal_row_h();
@@ -2505,7 +2535,7 @@ static void draw_opt_modal(const UiPalette *p)
 
     for (int r = 0; r < mvis; r++) {
         int idx = g_modal_scroll + r;
-        if (idx >= 25) break;
+        if (idx >= 34) break;
         float y = 88.0f + (float)r * mrh;
         int sel = (idx == g_modal_sel);
         if (sel) vita2d_draw_rectangle(124, y, 712, mrh - 3.0f, p->sel_bg);
@@ -2535,20 +2565,29 @@ static void draw_opt_modal(const UiPalette *p)
         case 10: snprintf(val, sizeof(val), "%s", g_nexus_settings.floppy_sound ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
         case 11: snprintf(val, sizeof(val), "%s", g_nexus_settings.turbo_default ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
         case 12: snprintf(val, sizeof(val), "%s", g_nexus_settings.touch_mouse ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
-        case 13: snprintf(val, sizeof(val), "%s", g_nexus_settings.joy_swap ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
-        case 14: snprintf(val, sizeof(val), "%s", nexus_tr(STR_VKBD_THEME_A500 + g_nexus_settings.vkbd_theme)); break;
-        case 15: snprintf(val, sizeof(val), "%s", nexus_lang_name(g_nexus_settings.vkbd_lang)); break;
-        case 16: {
+        case 13: snprintf(val, sizeof(val), "%s", g_nexus_settings.rear_touch ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 14: snprintf(val, sizeof(val), "%s", g_nexus_settings.joy_swap ? nexus_tr(STR_ON) : nexus_tr(STR_OFF)); break;
+        case 15: snprintf(val, sizeof(val), "%s", nexus_tr(STR_VKBD_THEME_A500 + g_nexus_settings.vkbd_theme)); break;
+        case 16: snprintf(val, sizeof(val), "%s", nexus_lang_name(g_nexus_settings.vkbd_lang)); break;
+        case 17: {
             int pr = nexus_detect_ctrl_preset(g_nexus_settings.map_fire1, g_nexus_settings.map_fire2, g_nexus_settings.map_up_jump, g_nexus_settings.map_space);
             snprintf(val, sizeof(val), "%s", ctrl_preset_label(pr));
             break;
         }
-        case 17: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_fire1)); break;
-        case 18: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_fire2)); break;
-        case 19: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_up_jump)); break;
-        case 20: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_space)); break;
-        case 21: snprintf(val, sizeof(val), "%s", g_nexus_settings.custom_games_dir); break;
-        case 22: snprintf(val, sizeof(val), "%s", g_nexus_settings.custom_kick_dir); break;
+        case 18: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_fire1)); break;
+        case 19: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_fire2)); break;
+        case 20: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_up_jump)); break;
+        case 21: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_space)); break;
+        case 22: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_mouse_l)); break;
+        case 23: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_mouse_r)); break;
+        case 24: snprintf(val, sizeof(val), "%s", key_name(g_nexus_settings.map_keys[0])); break;
+        case 25: snprintf(val, sizeof(val), "%s", key_name(g_nexus_settings.map_keys[1])); break;
+        case 26: snprintf(val, sizeof(val), "%s", key_name(g_nexus_settings.map_keys[2])); break;
+        case 27: snprintf(val, sizeof(val), "%s", key_name(g_nexus_settings.map_keys[3])); break;
+        case 28: snprintf(val, sizeof(val), "%s", key_name(g_nexus_settings.map_keys[4])); break;
+        case 29: snprintf(val, sizeof(val), "%s", key_name(g_nexus_settings.map_keys[5])); break;
+        case 30: snprintf(val, sizeof(val), "%s", g_nexus_settings.custom_games_dir); break;
+        case 31: snprintf(val, sizeof(val), "%s", g_nexus_settings.custom_kick_dir); break;
         default: snprintf(val, sizeof(val), ">>>"); break;
         }
         float vw = draw_fitted_right(824.0f, y + mbo, 310.0f, tc, mvsc, val);
@@ -2628,7 +2667,7 @@ static void draw_about_modal(const UiPalette *p, uint32_t now_ms)
         float ang = (float)(now_ms % 3600u) * 0.001745f;
         nexus_draw_boing_ball_3d(g_about_boing_tex[g_about_boing_idx], 128.0f, 98.0f, 24.0f, 0.36f, ang);
     }
-    draw_fitted_left(166.0f, 95.0f, 700.0f, p->accent, 1.02f, "AMIGANEXUS 1.03");
+    draw_fitted_left(166.0f, 95.0f, 700.0f, p->accent, 1.02f, "AMIGANEXUS 1.04");
     draw_fitted_left(166.0f, 117.0f, 700.0f, p->text_dim, 0.76f, "COMMODORE AMIGA LAUNCHER FOR PLAYSTATION VITA");
     vita2d_draw_rectangle(90, 132, 780, 1, p->border_light);
 
@@ -3115,7 +3154,22 @@ static void pause_adjust_ctrl_row(int row, int dir)
     } else if (row == 14) {
         int cur = g_nexus_launch.hw.map_fire1 >= 0 ? g_nexus_launch.hw.map_fire1 : g_nexus_settings.map_fire1;
         g_nexus_launch.hw.map_fire1 = (cur + (dir == 0 ? 1 : dir) + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT;
+    } else if (row == 15) {
+        int cur = g_nexus_launch.hw.map_fire2 >= 0 ? g_nexus_launch.hw.map_fire2 : g_nexus_settings.map_fire2;
+        g_nexus_launch.hw.map_fire2 = (cur + (dir == 0 ? 1 : dir) + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT;
+    } else if (row == 16) {
+        int cur = g_nexus_launch.hw.map_space >= 0 ? g_nexus_launch.hw.map_space : g_nexus_settings.map_space;
+        g_nexus_launch.hw.map_space = (cur + (dir == 0 ? 1 : dir) + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT;
+    } else if (row == 17) {
+        g_nexus_settings.map_mouse_l = (g_nexus_settings.map_mouse_l + (dir == 0 ? 1 : dir) + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT;
+    } else if (row == 18) {
+        g_nexus_settings.map_mouse_r = (g_nexus_settings.map_mouse_r + (dir == 0 ? 1 : dir) + NEXUS_BTN_COUNT) % NEXUS_BTN_COUNT;
+    } else if (row >= 19 && row <= 24) {
+        int b = row - 19;
+        g_nexus_settings.map_keys[b] = (g_nexus_settings.map_keys[b] + (dir == 0 ? 1 : dir) + NEXUS_KEY_COUNT) % NEXUS_KEY_COUNT;
     }
+    if (row >= 17)
+        nexus_settings_save();
     if (g_nexus_launch.game.clean_key[0])
         nexus_save_game_profile(g_nexus_launch.game.clean_key, &g_nexus_launch.hw);
 }
@@ -3267,7 +3321,7 @@ int nexus_ui_pause_update(uint32_t newly_pressed, uint32_t held, int touch_click
         else if (g_pause_sel == 9) g_nexus_settings.show_leds = !g_nexus_settings.show_leds;
         else if (g_pause_sel == 10) g_nexus_settings.show_fps = !g_nexus_settings.show_fps;
         else if (g_pause_sel == 11) g_nexus_settings.floppy_sound = !g_nexus_settings.floppy_sound;
-        else if (g_pause_sel >= 12 && g_pause_sel <= 14) pause_adjust_ctrl_row(g_pause_sel, dir);
+        else if (g_pause_sel >= 12 && g_pause_sel <= 24) pause_adjust_ctrl_row(g_pause_sel, dir);
     }
 
     if (newly_pressed & (SCE_CTRL_CIRCLE | SCE_CTRL_SELECT)) return NEXUS_PAUSE_RESUME;
@@ -3292,11 +3346,21 @@ int nexus_ui_pause_update(uint32_t newly_pressed, uint32_t held, int touch_click
         case 11: g_nexus_settings.floppy_sound = !g_nexus_settings.floppy_sound; break;
         case 12:
         case 13:
-        case 14: pause_adjust_ctrl_row(g_pause_sel, 1); break;
-        case 15: return NEXUS_PAUSE_CAPTURE_COVER;
-        case 16: return NEXUS_PAUSE_VKBD;
-        case 17: return NEXUS_PAUSE_RESET;
-        case 18: return NEXUS_PAUSE_EXIT_MENU;
+        case 14:
+        case 15:
+        case 16:
+        case 17:
+        case 18:
+        case 19:
+        case 20:
+        case 21:
+        case 22:
+        case 23:
+        case 24: pause_adjust_ctrl_row(g_pause_sel, 1); break;
+        case 25: return NEXUS_PAUSE_CAPTURE_COVER;
+        case 26: return NEXUS_PAUSE_VKBD;
+        case 27: return NEXUS_PAUSE_RESET;
+        case 28: return NEXUS_PAUSE_EXIT_MENU;
         default: break;
         }
     }
@@ -3312,7 +3376,7 @@ void nexus_ui_pause_draw(const NexusLaunchContext *ctx, int turbo_on, uint32_t n
     UiPalette p = get_ui_palette(g_nexus_settings.theme);
     draw_modal_shell(&p, nexus_tr(STR_PAUSE_TITLE), 160, 16, 640, 512);
 
-    const char *labels[19] = {
+    const char *labels[29] = {
         nexus_tr(STR_PAUSE_RESUME),
         nexus_tr(STR_PAUSE_SAVE_SLOT),
         nexus_tr(STR_PAUSE_LOAD_SLOT),
@@ -3328,6 +3392,16 @@ void nexus_ui_pause_draw(const NexusLaunchContext *ctx, int turbo_on, uint32_t n
         "Control Preset",
         nexus_tr(STR_OPT_UP_JUMP),
         nexus_tr(STR_OPT_FIRE1),
+        nexus_tr(STR_OPT_FIRE2),
+        nexus_tr(STR_OPT_SPACE_BTN),
+        nexus_tr(STR_OPT_MOUSE_L),
+        nexus_tr(STR_OPT_MOUSE_R),
+        nexus_tr(STR_OPT_KEY_CROSS),
+        nexus_tr(STR_OPT_KEY_CIRCLE),
+        nexus_tr(STR_OPT_KEY_SQUARE),
+        nexus_tr(STR_OPT_KEY_TRIANGLE),
+        nexus_tr(STR_OPT_KEY_L),
+        nexus_tr(STR_OPT_KEY_R),
         nexus_tr(STR_PAUSE_CAPTURE_COVER),
         nexus_tr(STR_PAUSE_VKBD),
         nexus_tr(STR_PAUSE_RESET),
@@ -3349,7 +3423,7 @@ void nexus_ui_pause_draw(const NexusLaunchContext *ctx, int turbo_on, uint32_t n
         float y = 58.0f + (float)r * prh;
         int sel = (i == g_pause_sel);
         if (sel) vita2d_draw_rectangle(174, y, 608, prh - 2.0f, p.sel_bg);
-        uint32_t tc = sel ? p.sel_txt : (i == 18 ? p.accent : p.text);
+        uint32_t tc = sel ? p.sel_txt : (i == 28 ? p.accent : p.text);
 
         char val[160] = "";
         int dc = ctx ? ctx->game.disk_count : 0;
@@ -3396,6 +3470,16 @@ void nexus_ui_pause_draw(const NexusLaunchContext *ctx, int turbo_on, uint32_t n
         case 12: snprintf(val, sizeof(val), "%s", ctrl_preset_label(nexus_detect_ctrl_preset(cur_f1, cur_f2, cur_uj, cur_sp))); break;
         case 13: snprintf(val, sizeof(val), "%s", btn_name(cur_uj)); break;
         case 14: snprintf(val, sizeof(val), "%s", btn_name(cur_f1)); break;
+        case 15: snprintf(val, sizeof(val), "%s", btn_name(cur_f2)); break;
+        case 16: snprintf(val, sizeof(val), "%s", btn_name(cur_sp)); break;
+        case 17: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_mouse_l)); break;
+        case 18: snprintf(val, sizeof(val), "%s", btn_name(g_nexus_settings.map_mouse_r)); break;
+        case 19: snprintf(val, sizeof(val), "%s", key_name(g_nexus_settings.map_keys[0])); break;
+        case 20: snprintf(val, sizeof(val), "%s", key_name(g_nexus_settings.map_keys[1])); break;
+        case 21: snprintf(val, sizeof(val), "%s", key_name(g_nexus_settings.map_keys[2])); break;
+        case 22: snprintf(val, sizeof(val), "%s", key_name(g_nexus_settings.map_keys[3])); break;
+        case 23: snprintf(val, sizeof(val), "%s", key_name(g_nexus_settings.map_keys[4])); break;
+        case 24: snprintf(val, sizeof(val), "%s", key_name(g_nexus_settings.map_keys[5])); break;
         default: break;
         }
         float vw = 0.0f;

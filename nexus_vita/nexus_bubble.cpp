@@ -224,8 +224,22 @@ static int read_bubble_cfg_path(const char *cfg_path, NexusGameEntry *out_g, cha
             out_g->is_archive_whd = atoi(v);
         else if (!strcmp(k, "preset_hint"))
             out_g->preset_hint = atoi(v);
+        else if (!strcmp(k, "disk_count"))
+            out_g->disk_count = atoi(v);
+        else if (!strncmp(k, "disk", 4) && k[4] >= '0' && k[4] <= '9') {
+            int di = atoi(k + 4);
+            if (di >= 0 && di < NEXUS_MAX_DISKS) {
+                snprintf(out_g->disks[di], sizeof(out_g->disks[di]), "%s", v);
+                if (out_g->disk_count <= di)
+                    out_g->disk_count = di + 1;
+            }
+        }
     }
     fclose(f);
+    if (out_g->disk_count < 1)
+        out_g->disk_count = 1;
+    if (out_g->disk_count > NEXUS_MAX_DISKS)
+        out_g->disk_count = NEXUS_MAX_DISKS;
     return out_g->primary_path[0] != '\0' && out_g->title[0] != '\0';
 }
 
@@ -238,6 +252,9 @@ static int write_bubble_cfg_file(const char *cfg_path, const char *tid, const Ne
     fprintf(f, "title=%s\n", (title && title[0]) ? title : g->title);
     fprintf(f, "clean_key=%s\n", g->clean_key);
     fprintf(f, "path=%s\n", g->primary_path);
+    fprintf(f, "disk_count=%d\n", g->disk_count);
+    for (int i = 0; i < g->disk_count && i < NEXUS_MAX_DISKS; i++)
+        fprintf(f, "disk%d=%s\n", i, g->disks[i]);
     fprintf(f, "format=%d\n", g->format);
     fprintf(f, "is_rdb_hdf=%d\n", g->is_rdb_hdf);
     fprintf(f, "is_archive_whd=%d\n", g->is_archive_whd);
@@ -323,7 +340,11 @@ int nexus_bubble_supported(const NexusGameEntry *g)
         return 0;
     return g->format == NEXUS_FMT_WHDLOAD ||
            g->format == NEXUS_FMT_LHA ||
-           g->format == NEXUS_FMT_HDF;
+           g->format == NEXUS_FMT_HDF ||
+           g->format == NEXUS_FMT_ADF ||
+           g->format == NEXUS_FMT_IPF ||
+           g->format == NEXUS_FMT_DMS ||
+           g->format == NEXUS_FMT_CD32;
 }
 
 void nexus_bubble_get_titleid(const NexusGameEntry *g, char *out_tid, size_t out_sz)
@@ -718,6 +739,18 @@ static void stamp_format_badge(uint8_t *img, int w, int h, const NexusGameEntry 
     } else if (g->format == NEXUS_FMT_HDF) {
         tag = "HDF";
         br = 46; bg = 195; bb = 105;
+    } else if (g->format == NEXUS_FMT_ADF) {
+        tag = "ADF";
+        br = 76; bg = 175; bb = 80;
+    } else if (g->format == NEXUS_FMT_IPF) {
+        tag = "IPF";
+        br = 0; bg = 188; bb = 212;
+    } else if (g->format == NEXUS_FMT_DMS) {
+        tag = "DMS";
+        br = 139; bg = 195; bb = 74;
+    } else if (g->format == NEXUS_FMT_CD32) {
+        tag = "CD32";
+        br = 233; bg = 30; bb = 99;
     }
     int bx = w - 26;
     int by = h - 13;
@@ -1057,7 +1090,17 @@ static int generate_startup_png(const NexusGameEntry *g, const NexusBubbleStyle 
         t2[q] = '\0';
         draw_mini_text(img, 280, 158, 126, 62, t2, 220, 235, 248);
     }
-    const char *ftag = (g->format == NEXUS_FMT_HDF) ? "HARD DISK HDF" : "WHDLOAD DIRECT";
+    const char *ftag = "WHDLOAD DIRECT";
+    if (g->format == NEXUS_FMT_HDF)
+        ftag = "HARD DISK HDF";
+    else if (g->format == NEXUS_FMT_ADF)
+        ftag = "FLOPPY ADF DIRECT";
+    else if (g->format == NEXUS_FMT_IPF)
+        ftag = "FLOPPY IPF DIRECT";
+    else if (g->format == NEXUS_FMT_DMS)
+        ftag = "FLOPPY DMS DIRECT";
+    else if (g->format == NEXUS_FMT_CD32)
+        ftag = "CD32 CD-ROM";
     fill_rect(img, 280, 158, 126, 86, 128, 16, 14, 52, 88);
     draw_mini_text(img, 280, 158, 134, 92, ftag, 75, 240, 255);
 
@@ -1360,7 +1403,7 @@ int nexus_bubble_create(NexusGameEntry *g, const NexusBubbleStyle *style, NexusB
 {
     if (!g || !nexus_bubble_supported(g)) {
         if (out_err && out_err_sz > 0)
-            snprintf(out_err, out_err_sz, "WHDLoad / LHA / HDF only");
+            snprintf(out_err, out_err_sz, "WHDLoad / LHA / HDF / ADF / CD32 only");
         return 0;
     }
 

@@ -138,6 +138,59 @@ enum NexusButtonMap {
     NEXUS_BTN_COUNT = 7
 };
 
+#define NEXUS_KEYMAP_BUTTONS 6
+
+enum NexusKeyId {
+    NEXUS_KEY_NONE = 0,
+    NEXUS_KEY_SPACE,
+    NEXUS_KEY_RETURN,
+    NEXUS_KEY_ESCAPE,
+    NEXUS_KEY_TAB,
+    NEXUS_KEY_BACKSPACE,
+    NEXUS_KEY_DELETE,
+    NEXUS_KEY_UP,
+    NEXUS_KEY_DOWN,
+    NEXUS_KEY_LEFT,
+    NEXUS_KEY_RIGHT,
+    NEXUS_KEY_F1,
+    NEXUS_KEY_F2,
+    NEXUS_KEY_F3,
+    NEXUS_KEY_F4,
+    NEXUS_KEY_F5,
+    NEXUS_KEY_F6,
+    NEXUS_KEY_F7,
+    NEXUS_KEY_F8,
+    NEXUS_KEY_F9,
+    NEXUS_KEY_F10,
+    NEXUS_KEY_A,
+    NEXUS_KEY_B,
+    NEXUS_KEY_C,
+    NEXUS_KEY_D,
+    NEXUS_KEY_E,
+    NEXUS_KEY_F,
+    NEXUS_KEY_G,
+    NEXUS_KEY_H,
+    NEXUS_KEY_I,
+    NEXUS_KEY_J,
+    NEXUS_KEY_K,
+    NEXUS_KEY_L,
+    NEXUS_KEY_M,
+    NEXUS_KEY_N,
+    NEXUS_KEY_O,
+    NEXUS_KEY_P,
+    NEXUS_KEY_Q,
+    NEXUS_KEY_R,
+    NEXUS_KEY_S,
+    NEXUS_KEY_T,
+    NEXUS_KEY_U,
+    NEXUS_KEY_V,
+    NEXUS_KEY_W,
+    NEXUS_KEY_X,
+    NEXUS_KEY_Y,
+    NEXUS_KEY_Z,
+    NEXUS_KEY_COUNT
+};
+
 typedef struct NexusHardwareCfg {
     int preset;
     int cpu_model;
@@ -187,6 +240,10 @@ typedef struct NexusSettings {
     int map_fire2;
     int map_up_jump;
     int map_space;
+    int rear_touch;
+    int map_mouse_l;
+    int map_mouse_r;
+    int map_keys[NEXUS_KEYMAP_BUTTONS];
     char custom_games_dir[NEXUS_MAX_PATH];
     char custom_kick_dir[NEXUS_MAX_PATH];
     char custom_font_path[NEXUS_MAX_PATH];

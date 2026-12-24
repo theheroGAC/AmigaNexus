@@ -586,40 +586,43 @@ int Retro_PollEvent()
       SHOWKEY=-SHOWKEY;
    }
 
-   i=RETRO_DEVICE_ID_JOYPAD_START;     //mouse/joy toggle
-   if ( input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) && mbt[i]==0 )
-      mbt[i]=1;
-   else if ( mbt[i]==1 && ! input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) ){
-      mbt[i]=0;
-      MOUSE_EMULATED=-MOUSE_EMULATED;
-      if (MOUSE_EMULATED==1)
-      {
-         LOGI("Switch to mouse emulation.\n");
-         second_joystick_enable = 0;   // disable 2nd joystick if mouse activated...
-         changed_prefs.jports[0].id   = JSEM_MICE;
-         changed_prefs.jports[0].mode = JSEM_MODE_MOUSE;
-         inputdevice_updateconfig(NULL, &changed_prefs);
+   if (!isCD32)
+   {
+      i=RETRO_DEVICE_ID_JOYPAD_START;     //mouse/joy toggle
+      if ( input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) && mbt[i]==0 )
+         mbt[i]=1;
+      else if ( mbt[i]==1 && ! input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) ){
+         mbt[i]=0;
+         MOUSE_EMULATED=-MOUSE_EMULATED;
+         if (MOUSE_EMULATED==1)
+         {
+            LOGI("Switch to mouse emulation.\n");
+            second_joystick_enable = 0;   // disable 2nd joystick if mouse activated...
+            changed_prefs.jports[0].id   = JSEM_MICE;
+            changed_prefs.jports[0].mode = JSEM_MODE_MOUSE;
+            inputdevice_updateconfig(NULL, &changed_prefs);
+         }
+         else
+            LOGI("Switch-off mouse emulation.\n");
       }
-      else
-         LOGI("Switch-off mouse emulation.\n");
-   }
 
-   i=RETRO_DEVICE_ID_JOYPAD_L;     //select previous disk
-   if ( input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) && mbt[i]==0 )
-      mbt[i]=1;
-   else if ( mbt[i]==1 && ! input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) )
-   {
-      mbt[i]=0;
-      changedisk((bool) false);
-   }
+      i=RETRO_DEVICE_ID_JOYPAD_L;     //select previous disk
+      if ( input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) && mbt[i]==0 )
+         mbt[i]=1;
+      else if ( mbt[i]==1 && ! input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) )
+      {
+         mbt[i]=0;
+         changedisk((bool) false);
+      }
 
-   i=RETRO_DEVICE_ID_JOYPAD_R;     //select next disk
-   if ( input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) && mbt[i]==0 )
-      mbt[i]=1;
-   else if ( mbt[i]==1 && ! input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) )
-   {
-      mbt[i]=0;
-      changedisk((bool) true);
+      i=RETRO_DEVICE_ID_JOYPAD_R;     //select next disk
+      if ( input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) && mbt[i]==0 )
+         mbt[i]=1;
+      else if ( mbt[i]==1 && ! input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i) )
+      {
+         mbt[i]=0;
+         changedisk((bool) true);
+      }
    }
 
    if(MOUSE_EMULATED==1 && SHOWKEY==-1 ){

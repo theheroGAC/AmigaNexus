@@ -174,7 +174,7 @@ static const char *const g_tr_it[STR_COUNT] = {
     "Operazione stato fallita",
     "Boxart PNG salvata!",
     "Informazioni & Crediti Open Source",
-    "AmigaNexus v1.03 - Frontend MAMEUI + Core ARM JIT per PS Vita",
+    "AmigaNexus v1.04 - Frontend MAMEUI + Core ARM JIT per PS Vita",
     "Licenza: GNU General Public License v2 (GPLv2)",
     "Autore Frontend & Port PS Vita: theheroGAC",
     "Core Emulatore: uae4arm / uae4arm-rpi (TomB, Chips-fr, r-type)",
@@ -232,7 +232,16 @@ static const char *const g_tr_it[STR_COUNT] = {
     "AmigaNexus (Default)",
     "Cover Gioco Scurita",
     "Amiga Boing Blu",
-    "Immagine Custom"
+    "Immagine Custom",
+    "Mouse Touch Posteriore",
+    "Tasto Mouse Sinistro",
+    "Tasto Mouse Destro",
+    "Tasto Croce (X)",
+    "Tasto Cerchio (O)",
+    "Tasto Quadrato",
+    "Tasto Triangolo",
+    "Tasto L (Key)",
+    "Tasto R (Key)"
 };
 
 static const char *const g_tr_en[STR_COUNT] = {
@@ -393,7 +402,7 @@ static const char *const g_tr_en[STR_COUNT] = {
     "State operation failed",
     "PNG Boxart saved!",
     "About & Open Source Credits",
-    "AmigaNexus v1.03 - MAMEUI Frontend + ARM JIT Core for PS Vita",
+    "AmigaNexus v1.04 - MAMEUI Frontend + ARM JIT Core for PS Vita",
     "License: GNU General Public License v2 (GPLv2)",
     "Frontend & PS Vita Port Author: theheroGAC",
     "Emulator Core: uae4arm / uae4arm-rpi (TomB, Chips-fr, r-type)",
@@ -451,7 +460,16 @@ static const char *const g_tr_en[STR_COUNT] = {
     "AmigaNexus (Default)",
     "Dark Game Cover",
     "Amiga Boing Blue",
-    "Custom Image"
+    "Custom Image",
+    "Rear Touch Mouse",
+    "Mouse Left Button",
+    "Mouse Right Button",
+    "Key Cross (X)",
+    "Key Circle (O)",
+    "Key Square",
+    "Key Triangle",
+    "Key L",
+    "Key R"
 };
 
 static const char *const g_tr_de[STR_COUNT] = {
@@ -612,7 +630,7 @@ static const char *const g_tr_de[STR_COUNT] = {
     "State Fehler",
     "PNG Cover gespeichert!",
     "Info & Open Source Credits",
-    "AmigaNexus v1.03 - MAMEUI Frontend + ARM JIT Core fuer PS Vita",
+    "AmigaNexus v1.04 - MAMEUI Frontend + ARM JIT Core fuer PS Vita",
     "Lizenz: GNU General Public License v2 (GPLv2)",
     "Frontend & PS Vita Port Autor: theheroGAC",
     "Emulator Core: uae4arm / uae4arm-rpi (TomB, Chips-fr, r-type)",
@@ -670,7 +688,16 @@ static const char *const g_tr_de[STR_COUNT] = {
     "AmigaNexus (Standard)",
     "Dunkles Spiel-Cover",
     "Amiga Boing Blau",
-    "Eigenes Bild"
+    "Eigenes Bild",
+    "Rear-Touch-Maus",
+    "Maustaste Links",
+    "Maustaste Rechts",
+    "Taste Kreuz (X)",
+    "Taste Kreis (O)",
+    "Taste Quadrat",
+    "Taste Dreieck",
+    "Taste L (Key)",
+    "Taste R (Key)"
 };
 
 static const char *const g_tr_fr[STR_COUNT] = {
@@ -831,7 +858,7 @@ static const char *const g_tr_fr[STR_COUNT] = {
     "Echec sauvegarde",
     "Cover PNG sauvee!",
     "Infos & Credits Open Source",
-    "AmigaNexus v1.03 - Frontend MAMEUI + Core ARM JIT pour PS Vita",
+    "AmigaNexus v1.04 - Frontend MAMEUI + Core ARM JIT pour PS Vita",
     "Licence: GNU General Public License v2 (GPLv2)",
     "Auteur Frontend & Port PS Vita: theheroGAC",
     "Core Emulateur: uae4arm / uae4arm-rpi (TomB, Chips-fr, r-type)",
@@ -889,7 +916,16 @@ static const char *const g_tr_fr[STR_COUNT] = {
     "AmigaNexus (Defaut)",
     "Jaquette Jeu Sombre",
     "Amiga Boing Bleu",
-    "Image Personnalisee"
+    "Image Personnalisee",
+    "Souris Touch Arriere",
+    "Bouton Gauche Souris",
+    "Bouton Droit Souris",
+    "Touche Croix (X)",
+    "Touche Cercle (O)",
+    "Touche Carre",
+    "Touche Triangle",
+    "Touche L (Key)",
+    "Touche R (Key)"
 };
 
 static const char *const g_tr_es[STR_COUNT] = {
@@ -1050,7 +1086,7 @@ static const char *const g_tr_es[STR_COUNT] = {
     "Error en estado",
     "Portada PNG guardada!",
     "Info & Creditos Open Source",
-    "AmigaNexus v1.03 - Frontend MAMEUI + Core ARM JIT para PS Vita",
+    "AmigaNexus v1.04 - Frontend MAMEUI + Core ARM JIT para PS Vita",
     "Licencia: GNU General Public License v2 (GPLv2)",
     "Autor Frontend & Port PS Vita: theheroGAC",
     "Core Emulador: uae4arm / uae4arm-rpi (TomB, Chips-fr, r-type)",
@@ -1108,7 +1144,16 @@ static const char *const g_tr_es[STR_COUNT] = {
     "AmigaNexus (Defecto)",
     "Portada Oscura",
     "Amiga Boing Azul",
-    "Imagen Propia"
+    "Imagen Propia",
+    "Mouse Tactil Trasero",
+    "Boton Izq. Raton",
+    "Boton Der. Raton",
+    "Tecla Cruz (X)",
+    "Tecla Circulo (O)",
+    "Tecla Cuadrado",
+    "Tecla Triangulo",
+    "Tecla L (Key)",
+    "Tecla R (Key)"
 };
 
 static const char *const g_tr_pt[STR_COUNT] = {
@@ -1269,7 +1314,7 @@ static const char *const g_tr_pt[STR_COUNT] = {
     "Erro no estado",
     "Capa PNG salva!",
     "Info & Creditos Open Source",
-    "AmigaNexus v1.03 - Frontend MAMEUI + Core ARM JIT para PS Vita",
+    "AmigaNexus v1.04 - Frontend MAMEUI + Core ARM JIT para PS Vita",
     "Licenca: GNU General Public License v2 (GPLv2)",
     "Autor Frontend & Port PS Vita: theheroGAC",
     "Core Emulador: uae4arm / uae4arm-rpi (TomB, Chips-fr, r-type)",
@@ -1327,7 +1372,16 @@ static const char *const g_tr_pt[STR_COUNT] = {
     "AmigaNexus (Padrao)",
     "Capa Escurecida",
     "Amiga Boing Azul",
-    "Imagem Propria"
+    "Imagem Propria",
+    "Mouse Toque Traseiro",
+    "Botao Esq. Mouse",
+    "Botao Dir. Mouse",
+    "Tecla Cruz (X)",
+    "Tecla Circulo (O)",
+    "Tecla Quadrado",
+    "Tecla Triangulo",
+    "Tecla L (Key)",
+    "Tecla R (Key)"
 };
 
 static int detect_system_lang(void)

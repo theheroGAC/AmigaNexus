@@ -1,6 +1,6 @@
-# AmigaNexus 1.03 (PS Vita)
+# AmigaNexus 1.04 (PS Vita)
 
-**AmigaNexus 1.03** (`AMGNXS001`) is a Commodore Amiga emulator for **PlayStation Vita** combining a **MAMEUI 3-pane desktop interface** with the **uae4arm-rpi / libretro** ARM JIT core (GPLv2) and the **VitaUAE-HD** PS Vita runtime backend, featuring static **SPS CAPSImg (`.ipf`)** support, **WHDLoad / LHA** with a built-in HTTPS downloader, **HDF / VHD / RDB**, **CD32 / CDTV**, crisp **Auto-Screen**, **UAE4ALL2-HD floppy-only drive audio**, selectable **TTF/OTF Fonts**, customizable **LiveArea Game Bubbles**, and a **4-theme procedural virtual keyboard**.
+**AmigaNexus 1.04** (`AMGNXS001`) is a Commodore Amiga emulator for **PlayStation Vita** combining a **MAMEUI 3-pane desktop interface** with the **uae4arm-rpi / libretro** ARM JIT core (GPLv2) and the **VitaUAE-HD** PS Vita runtime backend, featuring static **SPS CAPSImg (`.ipf`)** support, **WHDLoad / LHA** with a built-in HTTPS downloader, **HDF / VHD / RDB**, **CD32 / CDTV**, crisp **Auto-Screen**, **UAE4ALL2-HD floppy-only drive audio**, selectable **TTF/OTF Fonts**, customizable **LiveArea Game Bubbles**, and a **4-theme procedural virtual keyboard**.
 
 > **Important:** No copyrighted Amiga Kickstart ROMs or games are included with AmigaNexus. You must provide your own legally dumped Kickstart ROMs (or Amiga Forever ROMs + `rom.key`).
 
@@ -55,7 +55,7 @@ AmigaNexus supports **all Commodore Amiga Kickstart ROM revisions** (256 KB, 512
 
 | System / Revision | Typical Filenames | Size | Reference MD5 |
 |---|---|---|---|
-| Kickstart 1.1 (v31.034 NTSC, A1000) | `kick31034.A1000` | 256 KB | `0b8442c311caa54fb12ec88eaaa9facf` |
+| Kickstart 1.1 (v31.044 NTSC, A1000) | `kick31034.A1000` | 256 KB | `0b8442c311caa54fb12ec88eaaa9facf` |
 | Kickstart 1.1 (v32.034 PAL, A1000) | `kick32034.A1000` | 256 KB | `1fa1f93d3d7b51271dd1356b8b2b45a9` |
 | Kickstart 1.2 (v33.180, A500/A2000) | `kick33180.A500`, `kick12.rom` | 256 KB | `85ad74194e87c08904327de1a9443b7a` |
 | Kickstart 1.3 (v34.005, A500/A1000/A2000/CDTV) | `kick34005.A500`, `kick13.rom` | 256 KB | `82a21c1890cae844b3df741f2762d48d` |
@@ -167,12 +167,12 @@ Upload compiled binaries (`AmigaNexus.vpk`) under **GitHub Releases** rather tha
 
 ## Credits & License (GPLv2)
 
-AmigaNexus 1.03 is licensed under the **GNU General Public License v2 (GPLv2)** (see [COPYING](COPYING)) and gratefully acknowledges all upstream authors and projects that made it possible:
+AmigaNexus 1.04 is licensed under the **GNU General Public License v2 (GPLv2)** (see [COPYING](COPYING)) and gratefully acknowledges all upstream authors and projects that made it possible:
 
 - **VitaUAE-HD Author**: **radi7777** ([github.com/radi7777/VitaUAE-HD](https://github.com/radi7777/VitaUAE-HD)) — PS Vita backend runtime (threading, ARM JIT memory management, Picasso96 RTG video, `bsdsocket.library`, dynamic VHD/HDF blockfile I/O, WHDLoad runtime, and Auto-Screen crop foundation)
 - **libretro Team & Contributors**: **libretro** ([github.com/libretro](https://github.com/libretro)) — `libretro` API, `uae4arm` libretro core wrapper (`libretro/core`, `libco`), and `libretro-thumbnails` cover artwork integration
 - **uae4arm / uae4arm-rpi Authors**: **TomB**, **Chips-fr** ([github.com/Chips-fr/uae4arm-rpi](https://github.com/Chips-fr/uae4arm-rpi)), **r-type**, and all **uae4arm** contributors
-- **AmigaNexus 1.03 & UAE4ALL2-HD**: **theheroGAC** (MAMEUI 3-pane PS Vita interface, vector button icons, WHDLoad/LHA downloader UI, customizable LiveArea Bubbles, TTF/OTF font engine, virtual keyboards, FTP server, multi-language & theme system, `UAE4ALL2-HD` Vita enhancements)
+- **AmigaNexus 1.04 & UAE4ALL2-HD**: **theheroGAC** (MAMEUI 3-pane PS Vita interface, vector button icons, WHDLoad/LHA downloader UI, customizable LiveArea Bubbles, TTF/OTF font engine, virtual keyboards, FTP server, multi-language & theme system, `UAE4ALL2-HD` Vita enhancements)
 - **UAE / WinUAE Core Authors**: **Bernd Schmidt**, **Toni Wilen**, and contributors
 - **Original UAE4ALL / UAE4ALL2**: **Chui**, **john4p**, **TomB**, **notaz**, **Bernd Schneider**, **Pickle**, **smoku**, **AnotherGuest**, **Anonymous engineer**, **finkel**, **Lubomyr**, **pelya**
 - **PS Vita & Switch UAE Ports**: **Cpasjuste** (original PS Vita UAE4ALL port, SDL-Vita, shaders) and **rsn8887** ([github.com/rsn8887/uae4all2](https://github.com/rsn8887/uae4all2))

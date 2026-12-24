@@ -498,6 +498,11 @@ void nexus_settings_defaults(NexusSettings *s)
     s->map_fire2 = NEXUS_BTN_CIRCLE;
     s->map_up_jump = NEXUS_BTN_SQUARE;
     s->map_space = NEXUS_BTN_TRIANGLE;
+    s->rear_touch = 1;
+    s->map_mouse_l = NEXUS_BTN_L;
+    s->map_mouse_r = NEXUS_BTN_R;
+    for (int i = 0; i < NEXUS_KEYMAP_BUTTONS; i++)
+        s->map_keys[i] = NEXUS_KEY_NONE;
     snprintf(s->custom_games_dir, sizeof(s->custom_games_dir), "%s", NEXUS_GAMES_DIR);
     snprintf(s->custom_kick_dir, sizeof(s->custom_kick_dir), "%s", NEXUS_KICK_DIR);
     s->custom_font_path[0] = '\0';
@@ -681,6 +686,15 @@ void nexus_settings_load(void)
         else if (!strcmp(k, "map_fire2")) g_nexus_settings.map_fire2 = atoi(v);
         else if (!strcmp(k, "map_up_jump")) g_nexus_settings.map_up_jump = atoi(v);
         else if (!strcmp(k, "map_space")) g_nexus_settings.map_space = atoi(v);
+        else if (!strcmp(k, "rear_touch")) g_nexus_settings.rear_touch = atoi(v);
+        else if (!strcmp(k, "map_mouse_l")) g_nexus_settings.map_mouse_l = atoi(v);
+        else if (!strcmp(k, "map_mouse_r")) g_nexus_settings.map_mouse_r = atoi(v);
+        else if (!strcmp(k, "map_key_cross")) g_nexus_settings.map_keys[NEXUS_BTN_CROSS] = atoi(v);
+        else if (!strcmp(k, "map_key_circle")) g_nexus_settings.map_keys[NEXUS_BTN_CIRCLE] = atoi(v);
+        else if (!strcmp(k, "map_key_square")) g_nexus_settings.map_keys[NEXUS_BTN_SQUARE] = atoi(v);
+        else if (!strcmp(k, "map_key_triangle")) g_nexus_settings.map_keys[NEXUS_BTN_TRIANGLE] = atoi(v);
+        else if (!strcmp(k, "map_key_l")) g_nexus_settings.map_keys[NEXUS_BTN_L] = atoi(v);
+        else if (!strcmp(k, "map_key_r")) g_nexus_settings.map_keys[NEXUS_BTN_R] = atoi(v);
         else if (!strcmp(k, "custom_games_dir")) snprintf(g_nexus_settings.custom_games_dir, sizeof(g_nexus_settings.custom_games_dir), "%s", v);
         else if (!strcmp(k, "custom_kick_dir")) snprintf(g_nexus_settings.custom_kick_dir, sizeof(g_nexus_settings.custom_kick_dir), "%s", v);
         else if (!strcmp(k, "custom_font_path")) snprintf(g_nexus_settings.custom_font_path, sizeof(g_nexus_settings.custom_font_path), "%s", v);
@@ -699,6 +713,15 @@ void nexus_settings_load(void)
         g_nexus_settings.filter_mode = NEXUS_FILTER_SHARP;
     if (g_nexus_settings.scanlines < 0 || g_nexus_settings.scanlines >= NEXUS_SCAN_COUNT)
         g_nexus_settings.scanlines = NEXUS_SCAN_OFF;
+    if (g_nexus_settings.map_mouse_l < 0 || g_nexus_settings.map_mouse_l >= NEXUS_BTN_COUNT)
+        g_nexus_settings.map_mouse_l = NEXUS_BTN_L;
+    if (g_nexus_settings.map_mouse_r < 0 || g_nexus_settings.map_mouse_r >= NEXUS_BTN_COUNT)
+        g_nexus_settings.map_mouse_r = NEXUS_BTN_R;
+    g_nexus_settings.rear_touch = g_nexus_settings.rear_touch ? 1 : 0;
+    for (int i = 0; i < NEXUS_KEYMAP_BUTTONS; i++) {
+        if (g_nexus_settings.map_keys[i] < 0 || g_nexus_settings.map_keys[i] >= NEXUS_KEY_COUNT)
+            g_nexus_settings.map_keys[i] = NEXUS_KEY_NONE;
+    }
     nexus_lang_set(g_nexus_settings.language);
 }
 
@@ -727,6 +750,15 @@ void nexus_settings_save(void)
     fprintf(f, "map_fire2=%d\n", g_nexus_settings.map_fire2);
     fprintf(f, "map_up_jump=%d\n", g_nexus_settings.map_up_jump);
     fprintf(f, "map_space=%d\n", g_nexus_settings.map_space);
+    fprintf(f, "rear_touch=%d\n", g_nexus_settings.rear_touch);
+    fprintf(f, "map_mouse_l=%d\n", g_nexus_settings.map_mouse_l);
+    fprintf(f, "map_mouse_r=%d\n", g_nexus_settings.map_mouse_r);
+    fprintf(f, "map_key_cross=%d\n", g_nexus_settings.map_keys[NEXUS_BTN_CROSS]);
+    fprintf(f, "map_key_circle=%d\n", g_nexus_settings.map_keys[NEXUS_BTN_CIRCLE]);
+    fprintf(f, "map_key_square=%d\n", g_nexus_settings.map_keys[NEXUS_BTN_SQUARE]);
+    fprintf(f, "map_key_triangle=%d\n", g_nexus_settings.map_keys[NEXUS_BTN_TRIANGLE]);
+    fprintf(f, "map_key_l=%d\n", g_nexus_settings.map_keys[NEXUS_BTN_L]);
+    fprintf(f, "map_key_r=%d\n", g_nexus_settings.map_keys[NEXUS_BTN_R]);
     fprintf(f, "custom_games_dir=%s\n", g_nexus_settings.custom_games_dir);
     fprintf(f, "custom_kick_dir=%s\n", g_nexus_settings.custom_kick_dir);
     fprintf(f, "custom_font_path=%s\n", g_nexus_settings.custom_font_path);
