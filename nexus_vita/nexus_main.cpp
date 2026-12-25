@@ -18,6 +18,7 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
+#include <psp2/rtc.h>
 #include <psp2/sysmodule.h>
 #include <psp2/touch.h>
 #include <png.h>
@@ -92,6 +93,9 @@ static int g_turbo_saved_vsync = 0;
 static int g_turbo_saved_framerate = 0;
 static int g_turbo_saved_m68k_speed = 0;
 static uint32_t g_turbo_toast_until = 0;
+static uint32_t g_shot_toast_until = 0;
+static char g_shot_toast_msg[64] = {0};
+static void take_screenshot(void);
 static int g_emu_exit_mode = 0;
 static volatile bool g_audio_mute = false;
 static volatile bool g_finishing = false;
@@ -301,7 +305,7 @@ static int16_t next_floppy_sample(void)
         g_floppy_act_kind = 0;
         return 0;
     }
-    int32_t v = ((int32_t)g_floppy_ogg_samples[idx] * g_floppy_act_vol) / 1000;
+    int32_t v = ((int32_t)g_floppy_ogg_samples[idx] * g_floppy_act_vol * g_nexus_settings.floppy_vol) / 100000;
     g_floppy_act_pos += g_floppy_act_step;
     if (v > 32767) v = 32767;
     if (v < -32768) v = -32768;
@@ -356,16 +360,20 @@ static size_t audio_batch(const int16_t *data, size_t frames)
     if (g_audio_mute || __atomic_load_n(&g_emu_turbo, __ATOMIC_RELAXED))
         return frames;
     uint64_t t = sceKernelGetProcessTimeWide();
-    int use_floppy = g_is_floppy_media && g_nexus_settings.floppy_sound && !g_emu_turbo;
+    int mvol = g_nexus_settings.master_vol;
+    if (mvol < 0) mvol = 0;
+    if (mvol > 100) mvol = 100;
+    int fvol = g_nexus_settings.floppy_vol;
+    int use_floppy = g_is_floppy_media && g_nexus_settings.floppy_sound && fvol > 0 && !g_emu_turbo;
     for (size_t i = 0; i < frames; i++) {
         while (ring_write - __atomic_load_n(&ring_read, __ATOMIC_ACQUIRE) >= reserve.limit) {
             vita_waited = sound_full = true;
             sceKernelDelayThread(500);
         }
-        if (use_floppy) {
-            int16_t fm = next_floppy_sample();
-            int32_t l = (int32_t)data[i * 2 + 0] + fm;
-            int32_t r = (int32_t)data[i * 2 + 1] + fm;
+        if (use_floppy || mvol != 100) {
+            int16_t fm = use_floppy ? next_floppy_sample() : 0;
+            int32_t l = ((int32_t)data[i * 2 + 0] * mvol) / 100 + fm;
+            int32_t r = ((int32_t)data[i * 2 + 1] * mvol) / 100 + fm;
             if (l > 32767) l = 32767; else if (l < -32768) l = -32768;
             if (r > 32767) r = 32767; else if (r < -32768) r = -32768;
             ring[ring_write % RING_FRAMES][0] = (int16_t)l;
@@ -669,6 +677,17 @@ static void draw_picture(vita2d_texture *t, unsigned width, unsigned height, boo
         nexus_font_draw_fitted(g_pgf, 338, 31, 284.0f, 1, txt, 0.80f, tmsg);
     }
 
+    uint32_t shot_until = __atomic_load_n(&g_shot_toast_until, __ATOMIC_ACQUIRE);
+    if (shot_until && (int32_t)(shot_until - now_ms) > 0 && !g_emu_paused && !g_finishing && g_pgf) {
+        char smsg[64];
+        smsg[0] = '\0';
+        snprintf(smsg, sizeof(smsg), "%s", g_shot_toast_msg);
+        vita2d_draw_rectangle(330, 46, 300, 28, 0xE60B1828u);
+        vita2d_draw_rectangle(330, 46, 300, 2, 0xFF55EE32u);
+        vita2d_draw_rectangle(330, 72, 300, 2, 0xFF55EE32u);
+        nexus_font_draw_fitted(g_pgf, 338, 65, 284.0f, 1, 0xFF9CFF8Au, 0.80f, smsg);
+    }
+
     if (nexus_vkbd_is_visible()) {
         nexus_vkbd_draw(g_pgf, now_ms);
     }
@@ -831,12 +850,32 @@ static void video_refresh(const void *data, unsigned width, unsigned height, siz
 }
 
 static SceCtrlData pad;
+static SceCtrlData pad2;
 static uint32_t prev_btn = 0;
 static unsigned ignored = ~0u;
 static int prev_touch = 0;
 static bool menu_wanted = false;
 static Touchpad touch_mouse;
 static int old_space = 0;
+static float g_mouse_acc_x = 0.0f;
+static float g_mouse_acc_y = 0.0f;
+
+static float mouse_sens_scale(int sens)
+{
+    static const float tbl[4] = { 0.5f, 1.0f, 1.5f, 2.2f };
+    if (sens < 0) sens = 0;
+    if (sens > 3) sens = 3;
+    return tbl[sens];
+}
+
+static int16_t autofire_pulse(void)
+{
+    static const uint32_t half_ms[3] = { 83u, 42u, 25u };
+    int spd = g_nexus_settings.autofire_speed;
+    if (spd < 0) spd = 0;
+    if (spd > 2) spd = 2;
+    return (int16_t)(((nexus_get_ticks_ms() / half_ms[spd]) & 1u) == 0u);
+}
 
 static const int g_key_ak[NEXUS_KEY_COUNT] = {
     -1, AK_SPC, AK_RET, AK_ESC, AK_TAB, AK_BS, AK_DEL,
@@ -869,6 +908,16 @@ static void read_buttons(void)
     memset(&pad, 0, sizeof(pad));
     sceCtrlPeekBufferPositive(0, &pad, 1);
     ignored &= pad.buttons;
+
+    memset(&pad2, 0, sizeof(pad2));
+    if (g_nexus_settings.p2_mode == 2 && !nexus_vkbd_is_visible() && !menu_wanted) {
+        SceCtrlPortInfo pinfo;
+        memset(&pinfo, 0, sizeof(pinfo));
+        int p2_port = 2;
+        if (sceCtrlGetControllerPortInfo(&pinfo) >= 0 && pinfo.port[0] != SCE_CTRL_TYPE_UNPAIRED)
+            p2_port = (pinfo.port[1] != SCE_CTRL_TYPE_UNPAIRED) ? 1 : 2;
+        sceCtrlPeekBufferPositiveExt2(p2_port, &pad2, 1);
+    }
 
     uint32_t raw_held = pad.buttons;
     uint32_t raw_newly = raw_held & ~prev_btn;
@@ -912,6 +961,13 @@ static void read_buttons(void)
         ignored |= (SCE_CTRL_RTRIGGER | SCE_CTRL_SQUARE);
     }
 
+    if (!nexus_vkbd_is_visible() &&
+        (raw_held & SCE_CTRL_RTRIGGER) && (raw_held & SCE_CTRL_TRIANGLE) &&
+        (raw_newly & (SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE))) {
+        take_screenshot();
+        ignored |= (SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE);
+    }
+
     if (nexus_vkbd_is_visible()) {
         uint32_t vkbd_held = raw_held & ~ignored;
         if (pad.ly < 64) vkbd_held |= SCE_CTRL_UP;
@@ -936,6 +992,8 @@ static void read_buttons(void)
     if (!g_nexus_settings.touch_mouse || menu_wanted || nexus_vkbd_is_visible()) {
         touchpad_reset();
         touch_src = -1;
+        g_mouse_acc_x = 0.0f;
+        g_mouse_acc_y = 0.0f;
     } else {
         SceTouchData none;
         memset(&none, 0, sizeof(none));
@@ -948,12 +1006,22 @@ static void read_buttons(void)
             td = &rear;
             src = 1;
         }
-        if ((use_front || use_rear) && touch_src >= 0 && src != touch_src)
+        if ((use_front || use_rear) && touch_src >= 0 && src != touch_src) {
             touchpad_reset();
+            g_mouse_acc_x = 0.0f;
+            g_mouse_acc_y = 0.0f;
+        }
         touch_src = src;
         touch_mouse = touchpad(*td, 544, sceKernelGetProcessTimeWide());
-        if (touch_mouse.dx) setmousestate(0, 0, touch_mouse.dx, 0);
-        if (touch_mouse.dy) setmousestate(0, 1, touch_mouse.dy, 0);
+        float msc = mouse_sens_scale(g_nexus_settings.mouse_sens);
+        g_mouse_acc_x += (float)touch_mouse.dx * msc;
+        g_mouse_acc_y += (float)touch_mouse.dy * msc;
+        int mdx = (int)g_mouse_acc_x;
+        int mdy = (int)g_mouse_acc_y;
+        g_mouse_acc_x -= (float)mdx;
+        g_mouse_acc_y -= (float)mdy;
+        if (mdx) setmousestate(0, 0, mdx, 0);
+        if (mdy) setmousestate(0, 1, mdy, 0);
     }
 
     int map_sp = (g_nexus_launch.hw.map_space >= 0) ? g_nexus_launch.hw.map_space : g_nexus_settings.map_space;
@@ -988,24 +1056,65 @@ static int16_t stick_axis(uint8_t v)
 
 static int16_t input_state(unsigned port, unsigned device, unsigned index, unsigned id)
 {
-    if (device == RETRO_DEVICE_ANALOG && index == RETRO_DEVICE_INDEX_ANALOG_RIGHT && port == 0)
-        return stick_axis(id == RETRO_DEVICE_ID_ANALOG_X ? pad.rx : pad.ry);
+    if (device == RETRO_DEVICE_ANALOG && index == RETRO_DEVICE_INDEX_ANALOG_RIGHT && port == 0) {
+        if (g_nexus_settings.p2_mode > 0)
+            return 0;
+        int32_t ax = stick_axis(id == RETRO_DEVICE_ID_ANALOG_X ? pad.rx : pad.ry);
+        int32_t scaled = (int32_t)((float)ax * mouse_sens_scale(g_nexus_settings.mouse_sens));
+        if (scaled > 32767) scaled = 32767;
+        if (scaled < -32767) scaled = -32767;
+        return (int16_t)scaled;
+    }
 
     if (device != RETRO_DEVICE_JOYPAD)
         return 0;
 
     unsigned target_port = g_nexus_settings.joy_swap ? 1u : 0u;
+    unsigned p2_port = target_port ^ 1u;
     if (port == 0 && (id == RETRO_DEVICE_ID_JOYPAD_L2 || id == RETRO_DEVICE_ID_JOYPAD_R2)) {
         int mb = (id == RETRO_DEVICE_ID_JOYPAD_L2) ? g_nexus_settings.map_mouse_l : g_nexus_settings.map_mouse_r;
         bool btn = pressed((unsigned)btn_mask_for_map(mb));
         if (g_nexus_launch.is_cd32 && (mb == NEXUS_BTN_L || mb == NEXUS_BTN_R))
+            btn = false;
+        if (g_nexus_settings.p2_mode == 1 && (mb == NEXUS_BTN_R || mb == NEXUS_BTN_L))
             btn = false;
         if (id == RETRO_DEVICE_ID_JOYPAD_L2)
             return btn || touch_mouse.left;
         return btn || touch_mouse.right;
     }
 
-    if (port != target_port || nexus_vkbd_is_visible())
+    if (nexus_vkbd_is_visible())
+        return 0;
+
+    if (port == p2_port && g_nexus_settings.p2_mode > 0) {
+        if (g_nexus_settings.p2_mode == 1) {
+            switch (id) {
+            case RETRO_DEVICE_ID_JOYPAD_UP:    return pad.ry < 64;
+            case RETRO_DEVICE_ID_JOYPAD_DOWN:  return pad.ry > 192;
+            case RETRO_DEVICE_ID_JOYPAD_LEFT:  return pad.rx < 64;
+            case RETRO_DEVICE_ID_JOYPAD_RIGHT: return pad.rx > 192;
+            case RETRO_DEVICE_ID_JOYPAD_B:     return pressed(SCE_CTRL_RTRIGGER);
+            case RETRO_DEVICE_ID_JOYPAD_A:     return !g_nexus_launch.is_cd32 && pressed(SCE_CTRL_LTRIGGER);
+            default: return 0;
+            }
+        }
+        if (g_nexus_settings.p2_mode == 2) {
+            switch (id) {
+            case RETRO_DEVICE_ID_JOYPAD_UP:    return (pad2.buttons & SCE_CTRL_UP) || pad2.ly < 64;
+            case RETRO_DEVICE_ID_JOYPAD_DOWN:  return (pad2.buttons & SCE_CTRL_DOWN) || pad2.ly > 192;
+            case RETRO_DEVICE_ID_JOYPAD_LEFT:  return (pad2.buttons & SCE_CTRL_LEFT) || pad2.lx < 64;
+            case RETRO_DEVICE_ID_JOYPAD_RIGHT: return (pad2.buttons & SCE_CTRL_RIGHT) || pad2.lx > 192;
+            case RETRO_DEVICE_ID_JOYPAD_B:     return (pad2.buttons & SCE_CTRL_CROSS) != 0;
+            case RETRO_DEVICE_ID_JOYPAD_A:     return (pad2.buttons & SCE_CTRL_CIRCLE) != 0;
+            case RETRO_DEVICE_ID_JOYPAD_Y:     return (pad2.buttons & SCE_CTRL_SQUARE) != 0;
+            case RETRO_DEVICE_ID_JOYPAD_X:     return (pad2.buttons & SCE_CTRL_TRIANGLE) != 0;
+            default: return 0;
+            }
+        }
+        return 0;
+    }
+
+    if (port != target_port)
         return 0;
 
     int map_f1 = (g_nexus_launch.hw.map_fire1 >= 0) ? g_nexus_launch.hw.map_fire1 : g_nexus_settings.map_fire1;
@@ -1018,8 +1127,18 @@ static int16_t input_state(unsigned port, unsigned device, unsigned index, unsig
     case RETRO_DEVICE_ID_JOYPAD_DOWN:  return (pressed(SCE_CTRL_DOWN) || pad.ly > 192) && !jump;
     case RETRO_DEVICE_ID_JOYPAD_LEFT:  return pressed(SCE_CTRL_LEFT) || pad.lx < 64;
     case RETRO_DEVICE_ID_JOYPAD_RIGHT: return pressed(SCE_CTRL_RIGHT) || pad.lx > 192;
-    case RETRO_DEVICE_ID_JOYPAD_B:     return g_nexus_launch.is_cd32 ? pressed(SCE_CTRL_CROSS) : pressed((unsigned)btn_mask_for_map(map_f1));
-    case RETRO_DEVICE_ID_JOYPAD_A:     return g_nexus_launch.is_cd32 ? pressed(SCE_CTRL_CIRCLE) : pressed((unsigned)btn_mask_for_map(map_f2));
+    case RETRO_DEVICE_ID_JOYPAD_B: {
+        bool rf1 = g_nexus_launch.is_cd32 ? pressed(SCE_CTRL_CROSS) : pressed((unsigned)btn_mask_for_map(map_f1));
+        if (rf1 && (g_nexus_settings.autofire_mode == 1 || g_nexus_settings.autofire_mode == 3))
+            return autofire_pulse();
+        return rf1;
+    }
+    case RETRO_DEVICE_ID_JOYPAD_A: {
+        bool rf2 = g_nexus_launch.is_cd32 ? pressed(SCE_CTRL_CIRCLE) : pressed((unsigned)btn_mask_for_map(map_f2));
+        if (rf2 && (g_nexus_settings.autofire_mode == 2 || g_nexus_settings.autofire_mode == 3))
+            return autofire_pulse();
+        return rf2;
+    }
     case RETRO_DEVICE_ID_JOYPAD_Y:     return pressed(SCE_CTRL_SQUARE);
     case RETRO_DEVICE_ID_JOYPAD_X:     return pressed(SCE_CTRL_TRIANGLE);
     case RETRO_DEVICE_ID_JOYPAD_START: return g_nexus_launch.is_cd32 ? pressed(SCE_CTRL_START) : 0;
@@ -1087,7 +1206,7 @@ static bool environment(unsigned cmd, void *data)
     return false;
 }
 
-static int save_cover_png(const char *path)
+static int save_screen_png(const char *path, int out_w, int out_h)
 {
     vita2d_texture *t = tex[tex_index];
     if (!t || !video_w || !video_h)
@@ -1108,7 +1227,6 @@ static int save_cover_png(const char *path)
     if (cw <= 0 || ch <= 0)
         return 0;
 
-    const int out_w = 640, out_h = 480;
     float src_x = (float)cx, src_y = (float)cy, src_w = (float)cw, src_h = (float)ch;
     float dst_x = 0.0f, dst_y = 0.0f, dst_w = (float)out_w, dst_h = (float)out_h;
     if (screen_is_picasso) {
@@ -1201,26 +1319,84 @@ static int save_cover_png(const char *path)
     return 1;
 }
 
+static void take_screenshot(void)
+{
+    nexus_ensure_dirs();
+    __atomic_store_n(&g_shot_toast_until, 0, __ATOMIC_RELEASE);
+    char path[NEXUS_MAX_PATH];
+    int ok = 0;
+    for (int i = 1; i < 1000; i++) {
+        snprintf(path, sizeof(path), "%s/%s_%03d.png", NEXUS_SHOTS_DIR, g_nexus_launch.game.clean_key, i);
+        if (nexus_file_exists(path))
+            continue;
+        ok = save_screen_png(path, 640, 480);
+        break;
+    }
+    snprintf(g_shot_toast_msg, sizeof(g_shot_toast_msg), "%s", ok ? nexus_tr(STR_SHOT_SAVED) : nexus_tr(STR_SHOT_FAIL));
+    __atomic_store_n(&g_shot_toast_until, nexus_get_ticks_ms() + 2200u, __ATOMIC_RELEASE);
+}
+
+static void state_key_safe(char *out, size_t out_sz)
+{
+    size_t j = 0;
+    const char *k = g_nexus_launch.game.clean_key;
+    for (size_t i = 0; k[i] && j + 1 < out_sz; i++) {
+        char c = k[i];
+        out[j++] = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') ? c : '_';
+    }
+    out[j] = '\0';
+}
+
 static void state_slot_path(int slot, char *out, size_t out_sz)
 {
     char safe[128];
-    size_t j = 0;
-    const char *k = g_nexus_launch.game.clean_key;
-    for (size_t i = 0; k[i] && j + 1 < sizeof(safe); i++) {
-        char c = k[i];
-        safe[j++] = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') ? c : '_';
-    }
-    safe[j] = '\0';
+    state_key_safe(safe, sizeof(safe));
     snprintf(out, out_sz, "%s/%s_slot%d.uss", NEXUS_SAVES_DIR, safe, slot);
 }
 
-static int do_save_state(int slot)
+static void auto_state_path(const char *ext, char *out, size_t out_sz)
+{
+    char safe[128];
+    state_key_safe(safe, sizeof(safe));
+    snprintf(out, out_sz, "%s/%s_auto%s", NEXUS_SAVES_DIR, safe, ext);
+}
+
+static void now_stamp(char *out, size_t out_sz)
+{
+    SceDateTime dt;
+    memset(&dt, 0, sizeof(dt));
+    if (out_sz)
+        out[0] = '\0';
+    if (sceRtcGetCurrentClockLocalTime(&dt) < 0)
+        return;
+    snprintf(out, out_sz, "%02d/%02d %02d:%02d", (int)dt.day, (int)dt.month, (int)dt.hour, (int)dt.minute);
+}
+
+static void state_meta_write(const char *uss_path)
+{
+    char base[NEXUS_MAX_PATH];
+    snprintf(base, sizeof(base), "%s", uss_path);
+    char *dot = strrchr(base, '.');
+    if (dot)
+        *dot = '\0';
+    char path[NEXUS_MAX_PATH];
+    snprintf(path, sizeof(path), "%s.png", base);
+    save_screen_png(path, 160, 120);
+    snprintf(path, sizeof(path), "%s.txt", base);
+    char stamp[32];
+    now_stamp(stamp, sizeof(stamp));
+    FILE *f = fopen(path, "wb");
+    if (f) {
+        fprintf(f, "%s\n", stamp);
+        fclose(f);
+    }
+}
+
+static int save_state_file(const char *path)
 {
     struct zfile *zf = save_state("libretro", 0);
     if (!zf)
         return 0;
-    char path[NEXUS_MAX_PATH];
-    state_slot_path(slot, path, sizeof(path));
     FILE *f = fopen(path, "wb");
     if (!f) {
         zfile_fclose(zf);
@@ -1243,17 +1419,42 @@ static int do_save_state(int slot)
     if (fclose(f) != 0)
         ok = 0;
     zfile_fclose(zf);
-    if (!ok)
+    if (!ok) {
         remove(path);
-    return ok;
+        return 0;
+    }
+    state_meta_write(path);
+    return 1;
 }
 
-static int do_load_state(int slot)
+static int do_save_state(int slot)
+{
+    char path[NEXUS_MAX_PATH];
+    state_slot_path(slot, path, sizeof(path));
+    return save_state_file(path);
+}
+
+static void do_autosave(void)
+{
+    char path[NEXUS_MAX_PATH];
+    auto_state_path(".uss", path, sizeof(path));
+    save_state_file(path);
+}
+
+static void clear_autosave(void)
+{
+    static const char *const exts[3] = { ".uss", ".png", ".txt" };
+    char path[NEXUS_MAX_PATH];
+    for (int i = 0; i < 3; i++) {
+        auto_state_path(exts[i], path, sizeof(path));
+        remove(path);
+    }
+}
+
+static int load_state_file(const char *path)
 {
     if (savestate_state)
         return 0;
-    char path[NEXUS_MAX_PATH];
-    state_slot_path(slot, path, sizeof(path));
     FILE *f = fopen(path, "rb");
     if (!f)
         return 0;
@@ -1294,6 +1495,13 @@ static int do_load_state(int slot)
     zfile_fseek(retro_deserialize_file, 0, SEEK_SET);
     savestate_state = STATE_DORESTORE;
     return 1;
+}
+
+static int do_load_state(int slot)
+{
+    char path[NEXUS_MAX_PATH];
+    state_slot_path(slot, path, sizeof(path));
+    return load_state_file(path);
 }
 
 static int pause_menu_loop(vita2d_pgf *pgf)
@@ -1382,7 +1590,7 @@ static int pause_menu_loop(vita2d_pgf *pgf)
         } else if (pact == NEXUS_PAUSE_CAPTURE_COVER) {
             char cpath[NEXUS_MAX_PATH];
             snprintf(cpath, sizeof(cpath), "%s/%s.png", NEXUS_COVERS_DIR, g_nexus_launch.game.clean_key);
-            nexus_ui_pause_set_status(save_cover_png(cpath) ? nexus_tr(STR_COVER_SAVED) : nexus_tr(STR_COVER_FAIL));
+            nexus_ui_pause_set_status(save_screen_png(cpath, 640, 480) ? nexus_tr(STR_COVER_SAVED) : nexus_tr(STR_COVER_FAIL));
         } else if (pact == NEXUS_PAUSE_VKBD) {
             nexus_vkbd_set_visible(1);
             res = NEXUS_PAUSE_RESUME;
@@ -1423,6 +1631,8 @@ static int pause_menu_loop(vita2d_pgf *pgf)
     prev_touch = 0;
     menu_wanted = false;
     touchpad_reset();
+    g_mouse_acc_x = 0.0f;
+    g_mouse_acc_y = 0.0f;
     reserve.interrupted();
     if (res == NEXUS_PAUSE_RESUME || res == NEXUS_PAUSE_RESET) {
         g_audio_mute = false;
@@ -1430,6 +1640,17 @@ static int pause_menu_loop(vita2d_pgf *pgf)
     }
     (void)pgf;
     return res;
+}
+
+static void draw_exit_overlay(const char *msg)
+{
+    vita2d_wait_rendering_done();
+    vita2d_set_vblank_wait(1);
+    vita2d_start_drawing();
+    vita2d_clear_screen();
+    nexus_ui_draw_exit_overlay(msg);
+    vita2d_end_drawing();
+    vita2d_swap_buffers();
 }
 
 static void pace_frame(void)
@@ -1535,7 +1756,7 @@ static void draw_prep_status(const char *stage, int done_kb, int total_kb, int p
         float tx = (960.0f - ((float)tw + 70.0f)) * 0.5f;
         nexus_font_draw(pgf, (int)tx, 168, c_white, 1.24f, title);
         vita2d_draw_rectangle(tx + (float)tw + 10.0f, 143, 58, 26, c_cyan);
-        nexus_font_draw_fitted(pgf, (int)(tx + (float)tw + 12.0f), 163, 54.0f, 1, c_bg, 0.86f, "1.04");
+        nexus_font_draw_fitted(pgf, (int)(tx + (float)tw + 12.0f), 163, 54.0f, 1, c_bg, 0.86f, "1.05");
 
         nexus_font_draw_fitted(pgf, 24, 212, 912.0f, 1, c_cyan_bright, 0.86f, g_nexus_launch.game.title);
 
@@ -1560,7 +1781,7 @@ static void draw_prep_status(const char *stage, int done_kb, int total_kb, int p
         else if (done_kb > 0)
             snprintf(info, sizeof(info), "%d KB  (%d%%)", done_kb, clamped);
         else
-            snprintf(info, sizeof(info), "WHDLoad / LHA / HDF / CD32 / ADF - AmigaNexus 1.04");
+            snprintf(info, sizeof(info), "WHDLoad / LHA / HDF / CD32 / ADF - AmigaNexus 1.05");
         nexus_font_draw_fitted(pgf, 24, 330, 912.0f, 1, c_dim, 0.72f, info);
     }
 
@@ -1640,6 +1861,7 @@ static void run_emulation_session(vita2d_pgf *pgf)
     g_turbo_active = 0;
     g_emu_turbo = g_nexus_settings.turbo_default ? 1 : 0;
     g_turbo_toast_until = 0;
+    g_shot_toast_until = 0;
     g_emu_exit_mode = 0;
     g_audio_mute = false;
     part[0] = part[1] = part[2] = part[3] = 0.0f;
@@ -1661,31 +1883,59 @@ static void run_emulation_session(vita2d_pgf *pgf)
     ginfo.path = launch_file;
     retro_load_game(&ginfo);
     apply_turbo_state(g_emu_turbo);
+    if (g_nexus_settings.autosave_exit) {
+        char apath[NEXUS_MAX_PATH];
+        auto_state_path(".uss", apath, sizeof(apath));
+        struct stat ast;
+        if (stat(apath, &ast) == 0)
+            load_state_file(apath);
+    }
 
     nexus_input_ready = 1;
+    nexus_stats_record_launch(g_nexus_launch.game.clean_key);
+    uint64_t active_play_us = 0;
+    uint64_t slice_start_us = sceKernelGetProcessTimeWide();
     SceCtrlData initp;
     memset(&initp, 0, sizeof(initp));
     sceCtrlPeekBufferPositive(0, &initp, 1);
     prev_btn = initp.buttons;
     ignored = initp.buttons;
     touchpad_reset();
+    g_mouse_acc_x = 0.0f;
+    g_mouse_acc_y = 0.0f;
 
     for (;;) {
         read_buttons();
         if (menu_wanted) {
+            uint64_t p0 = sceKernelGetProcessTimeWide();
+            if (p0 > slice_start_us)
+                active_play_us += p0 - slice_start_us;
             int pr = pause_menu_loop(pgf);
+            slice_start_us = sceKernelGetProcessTimeWide();
             if (pr == NEXUS_PAUSE_EXIT_MENU || pr == NEXUS_PAUSE_QUIT_VITA) {
-                g_emu_exit_mode = (pr == NEXUS_PAUSE_QUIT_VITA) ? 2 : 1;
+                int to_menu = (pr == NEXUS_PAUSE_EXIT_MENU);
+                if (g_nexus_settings.autosave_exit) {
+                    draw_exit_overlay(nexus_tr(STR_SAVING_GAME));
+                    do_autosave();
+                } else if (to_menu) {
+                    draw_exit_overlay(nexus_tr(STR_RETURNING_MENU));
+                }
+                g_emu_exit_mode = to_menu ? 1 : 2;
                 finish_writing();
                 break;
             }
-            if (pr == NEXUS_PAUSE_RESET)
+            if (pr == NEXUS_PAUSE_RESET) {
+                clear_autosave();
                 uae_reset(1, 1);
+            }
         }
         retro_run();
         update_floppy_audio_state();
         pace_frame();
         if (whd_ended()) {
+            uint64_t p0 = sceKernelGetProcessTimeWide();
+            if (p0 > slice_start_us)
+                active_play_us += p0 - slice_start_us;
             g_emu_exit_mode = 1;
             apply_turbo_state(0);
             finish_writing();
@@ -1693,6 +1943,11 @@ static void run_emulation_session(vita2d_pgf *pgf)
         }
         count_fps();
     }
+
+    uint32_t add_sec = (uint32_t)(active_play_us / 1000000ull);
+    if (add_sec == 0 && active_play_us >= 500000ull)
+        add_sec = 1;
+    nexus_stats_add_playtime(g_nexus_launch.game.clean_key, add_sec);
 
     nexus_input_ready = 0;
     g_audio_mute = true;
@@ -1801,7 +2056,7 @@ static void draw_splash_screen(NexusSplashState *st, const char *stage, const ch
         float tx = (960.0f - group_w) * 0.5f;
         nexus_font_draw(st->pgf, (int)tx, 290, c_white, 1.36f, title);
         vita2d_draw_rectangle(tx + (float)tw + 10.0f, 263, 62, 28, c_cyan);
-        nexus_font_draw_fitted(st->pgf, (int)(tx + (float)tw + 12.0f), 285, 58.0f, 1, c_bg, 0.90f, "1.04");
+        nexus_font_draw_fitted(st->pgf, (int)(tx + (float)tw + 12.0f), 285, 58.0f, 1, c_bg, 0.90f, "1.05");
 
         const char *sub = "Amiga Vision Game Launcher for PlayStation Vita";
         nexus_font_draw_fitted(st->pgf, 24, 318, 912.0f, 1, c_cyan_bright, 0.80f, sub);

@@ -1,6 +1,6 @@
-# AmigaNexus 1.04 (PS Vita)
+# AmigaNexus 1.05 (PS Vita)
 
-**AmigaNexus 1.04** (`AMGNXS001`) is a Commodore Amiga emulator for **PlayStation Vita** combining a **MAMEUI 3-pane desktop interface** with the **uae4arm-rpi / libretro** ARM JIT core (GPLv2) and the **VitaUAE-HD** PS Vita runtime backend, featuring static **SPS CAPSImg (`.ipf`)** support, **WHDLoad / LHA** with a built-in HTTPS downloader, **HDF / VHD / RDB**, **CD32 / CDTV**, crisp **Auto-Screen**, **UAE4ALL2-HD floppy-only drive audio**, selectable **TTF/OTF Fonts**, customizable **LiveArea Game Bubbles**, and a **4-theme procedural virtual keyboard**.
+**AmigaNexus 1.05** (`AMGNXS001`) is a Commodore Amiga emulator for **PlayStation Vita** combining a **MAMEUI 3-pane desktop interface** with the **uae4arm-rpi / libretro** ARM JIT core (GPLv2) and the **VitaUAE-HD** PS Vita runtime backend, featuring static **SPS CAPSImg (`.ipf`)** support, **WHDLoad / LHA** with a built-in HTTPS downloader, **HDF / VHD / RDB**, **CD32 / CDTV**, crisp **Auto-Screen**, **UAE4ALL2-HD floppy-only drive audio**, selectable **TTF/OTF Fonts**, customizable **LiveArea Game Bubbles**, and a **4-theme procedural virtual keyboard**.
 
 > **Important:** No copyrighted Amiga Kickstart ROMs or games are included with AmigaNexus. You must provide your own legally dumped Kickstart ROMs (or Amiga Forever ROMs + `rom.key`).
 
@@ -10,13 +10,13 @@
 
 - **MAMEUI 3-Pane Desktop UI (`960x544`)**
   - **Customizable Fonts & Adaptive UI Layout**: Choose between **`Vita System (PGF)`**, **`FreeSans (Arial)`**, **`Nimbus Bold`**, **`DejaVu Sans`**, **`DejaVu Mono`**, **`DejaVu Serif`**, or load custom `.ttf` / `.otf` fonts from `ux0:data/amiganexus/fonts/`, with **4 font sizes** (`8 pt`, `10 pt`, `12 pt`, `14 pt`) that automatically reflow list rows, modal rows, and auto-fit all labels and button bars so text never overlaps.
-  - **Live-switchable themes**: `MAMEUI Dark Pro`, `MAMEUI Classic Light`, `Amiga Workbench`.
+  - **Live-switchable themes**: `MAMEUI Dark Pro`, `MAMEUI Classic Light`, `Amiga Workbench`, and **`OLED Arcade`** (pitch-black OLED 2-pane split layout with borderless list, teal highlight bar, and full-height cover showcase).
   - **6 languages + Auto** (maps PS Vita system language): Italiano, English, Deutsch, Français, Español, Português.
   - **Crisp PS Vita vector button icons** (`Cross`, `Circle`, `Square`, `Triangle`, `L`, `R`, `SELECT`, `START`, `D-PAD`) across the bottom hint bar, modals, pause menu, and virtual keyboard.
   - Quick toolbar (`Library`, `Amiga/JIT`, `WHDLoad`, `Options`, `FTP`, `Theme`, `About/Credits`), live clock, battery percentage, and `JIT` status pill.
-  - Category tree with live counters (`All`, `Favorites`, `Recent`, `WHDLoad`, `LHA`, `Floppy`, `Hard Disk`, `CD32 / CDTV`, `Config (.uae)`, `Amiga Systems`).
-  - 18-row game list with **A–Z alphabet filter bar** (`ALL`, `#`, `A`–`Z`), format pills, multi-disk counter, favorites (`*`), OSK Search (`SELECT`), and scrollbar.
-  - Preview & hardware audit inspector with **automatic covers/boxart** (online download via `libretro-thumbnails` plus in-game **Screenshot-to-Boxart PNG** capture), Kickstart status, and WHDLoad status.
+  - Category tree with live counters (`All`, `Favorites`, `Recent`, **`Most Played`**, `WHDLoad`, `LHA`, `Floppy`, `Hard Disk`, `CD32 / CDTV`, `Config (.uae)`, `Amiga Systems`).
+  - Game list with **A–Z alphabet filter bar** (`ALL`, `#`, `A`–`Z`), format pills, multi-disk counter, favorites (`*`), OSK Search (`SELECT`), and scrollbar.
+  - Preview & hardware audit inspector with **automatic covers/boxart** (online download via `libretro-thumbnails` plus in-game **Screenshot-to-Boxart PNG** capture), Kickstart status, WHDLoad status, and **per-game Playtime & Launch counter**.
 
 - **Amiga Core & ARM JIT**
   - Built on **uae4arm / uae4arm-rpi** (`Chips-fr/uae4arm-rpi`, GPLv2) and the **libretro** core interface with the **VitaUAE-HD** Vita runtime backend (`threads`, `ARM JIT` memory, Picasso96 `RTG`, `bsdsocket`, dynamic `VHD`/`HDF` blockfile, and `WHDLoad` runtime).
@@ -27,7 +27,8 @@
 
 - **Full Amiga Format Support**
   - **Floppy**: `.adf`, `.adz`, `.ipf` (**statically linked SPS CAPSImg / CTRaw**), `.dms`, `.fdi`, `.wrp`, `.zip`, with automatic multi-disk grouping (`DF0`–`DF3`) and live disk swap from the pause menu.
-  - **Floppy-Only Drive Audio**: authentic `UAE4ALL2-HD` OGG floppy drive audio (`floppy_drive.ogg`: motor spin-up, head step, read/write) **enabled exclusively for floppy media** (`ADF/ADZ/IPF/DMS/FDI/WRP`) and automatically disabled for WHDLoad, HDF, CD32, and CDTV. Toggleable in Options and Pause Menu.
+  - **Blank Disk Creators (`.adf` & `.hdf`)**: built-in generator under **Options → Create Blank Disk** to format bootable `880 KB` AmigaDOS `.adf` save disks and `10–40 MB` `.hdf` hard disks directly into the library.
+  - **Floppy-Only Drive Audio**: authentic `UAE4ALL2-HD` OGG floppy drive audio (`floppy_drive.ogg`: motor spin-up, head step, read/write) **enabled exclusively for floppy media** (`ADF/ADZ/IPF/DMS/FDI/WRP`) and automatically disabled for WHDLoad, HDF, CD32, and CDTV, with **independent Master & Floppy volume sliders (`0–100%`)** in Options and Pause Menu.
   - **WHDLoad / LHA**: direct launching of `.lha`, WHDLoad `.zip` archives, and unpacked `.slave` folders with extraction cache, persistent `WHDSaves:`, and a **built-in HTTPS downloader** for `WHDLoad_usr.lha` and `skick346.lha`.
   - **Hard Disk**: `.hdf` and `.vhd` with automatic **RDB (`RDSK`)** detection or single-partition geometry (`32/1/2/512`).
   - **CD32 / CDTV**: `.cue` (recommended for CDDA music tracks), `.iso`, `.ccd`, `.nrg`, `.mds` with automatic Kickstart/extended ROM selection and **7-button CD32 pad** mapping.
@@ -42,10 +43,15 @@
 
 - **Additional Features**
   - **LiveArea Game Bubbles (WHDLoad / LHA / HDF)**: Create standalone direct-boot PS Vita LiveArea bubbles with per-game `128x128` 8-bit icons and customizable LiveArea artwork (`Auto Cover/Boing`, `Full Cover Zoom`, `Boing Ball + Title`, or custom `.png`/`.jpg` icons and backgrounds), toggleable format badge, custom LiveArea title via Vita OSK, and live progress bar during creation. Launches straight into the game with zero app-switching prompts.
-  - **5 Save State slots** per game (`ux0:data/amiganexus/savestates/`).
+  - **5 Save State slots** per game (`ux0:data/amiganexus/savestates/`). Each slot stores a `.uss` state, a `160x120` PNG preview (`_slotN.png`), and a date/time file (`_slotN.txt`); the Pause Menu shows the preview thumbnail and date/time (`DD/MM HH:MM`) for every slot. Existing saves without preview files still show the date from the file time and a `No preview` placeholder.
+  - **Exit Autosave**: when returning to the main menu or quitting to LiveArea, the game is saved automatically as `<game>_auto.uss` (with `.png` preview and `.txt` date) and a **`Saving game...`** notice is shown while saving. On the next launch the autosave loads automatically. **Amiga Reset** clears the autosave.
+  - **Autosave on Exit toggle**: `Autosave on exit` (`ON`/`OFF`) in **Options** and in the **Pause Menu** (row above `Return to Menu`). With `OFF`, no autosave is written on exit and no autosave is loaded on launch (`Returning to menu...` notice is shown instead).
+  - **In-Game PNG Screenshot**: press **`R + Triangle`** during play (with the virtual keyboard closed) to save a `640x480` PNG to `ux0:data/amiganexus/screenshots/<game>_001.png` (incremental numbering up to `_999`). A green confirmation notice appears at the top of the screen.
   - **Full Virtual Keyboard** (`Amiga 500`, `Amiga 1200`, `Workbench 1.3`, `CDTV`, with DE/FR key layouts, Numpad, sticky modifiers, `L` top/bottom toggle, `R` 4-step transparency, and `L+R` reset).
   - **Built-in Wi-Fi FTP Server** (`ux0:` and `uma0:`, port `1337`), automatically stopped before emulation starts.
   - **Turbo / Fast-Forward**: toggle on/off in-game anytime with **`R + Square`** (displays an on-screen `FAST FORWARD: ON` / `FAST FORWARD: OFF` alert and persistent `TURBO` indicator), or via Pause Menu / Options.
+  - **Controls, Autofire, Mouse Sensitivity & 2-Player / PSTV**: configurable **Autofire** (`OFF / Fire 1 / Fire 2 / Both` at `6 Hz / 12 Hz / 20 Hz`), **Mouse Sensitivity** (`0.5x–2.2x`), and **2nd Joystick** mode (`Right Stick + R Trigger -> 2P` or wireless **Controller 2** on PS Vita TV / DS3 / DS4).
+  - **Playtime Tracker & Statistics**: tracks total playtime and launch count per game in `ux0:data/amiganexus/stats.txt`, displayed in the inspector and sortable via **Most Played**.
 
 ---
 
@@ -90,7 +96,8 @@ ux0:data/amiganexus/
 │   ├── cd32/          (.cue, .iso, .ccd, .nrg, .mds)
 │   └── configs/       (.uae)
 ├── covers/            (downloaded or in-game captured PNG/JPG boxart)
-├── savestates/        (slots 1–5 .uss)
+├── savestates/        (slots 1–5 .uss + _slotN.png preview + _slotN.txt date, _auto autosave)
+├── screenshots/       (in-game PNG screenshots, R + Triangle)
 ├── profiles/          (per-game hardware configs)
 ├── whdload-system/    (installed by the WHDLoad downloader)
 ├── WHDSaves/          (persistent WHDSaves:)
@@ -119,8 +126,9 @@ ux0:data/amiganexus/
 - **L / R**: Left / Right mouse button (in CD32 mode: `RW` / `FF`, `L + R`: `Play/Pause`)
 - **Cross / Circle / Square / Triangle**: Remappable globally in Options or per game in Amiga/JIT & Pause Menu (`Standard` or `Platformer: X=Jump / Square=Fire 1`, plus `Fire 2` and `Space`; in CD32 mode: `Red`, `Blue`, `Green`, `Yellow`)
 - **R + Square**: Toggle **Turbo / Fast-Forward** on/off (displays `FAST FORWARD: ON` / `FAST FORWARD: OFF` alert and persistent `TURBO` indicator)
+- **R + Triangle**: Save an in-game PNG screenshot to `ux0:data/amiganexus/screenshots/<game>_001.png` (incremental numbering) and show a confirmation notice (virtual keyboard must be closed)
 - **START**: Toggle Amiga Virtual Keyboard (`L`: Top/Bottom position, `R`: 4-step Transparency, `Square`: Shift, `Triangle`: Backspace, `L + R`: Release sticky modifiers, `Circle` / `START`: Close)
-- **SELECT**: Open Pause Menu (Resume, Save/Load 5 slots, Swap DF0/DF1, Screen Mode, Filter, Scanlines, Turbo, LEDs, FPS, Floppy Audio, Control Preset / Jump / Fire 1, Capture Cover PNG, Virtual Keyboard, Reset, Return to Menu, Quit to LiveArea)
+- **SELECT**: Open Pause Menu (Resume, Save/Load 5 slots with preview thumbnail and date/time, Swap DF0/DF1, Screen Mode, Filter, Scanlines, Turbo, LEDs, FPS, Floppy Audio, Control Preset / Jump / Fire 1, Capture Cover PNG, Virtual Keyboard, Reset, Autosave on Exit `ON`/`OFF`, Return to Menu, Quit to LiveArea)
 
 ---
 
@@ -167,12 +175,12 @@ Upload compiled binaries (`AmigaNexus.vpk`) under **GitHub Releases** rather tha
 
 ## Credits & License (GPLv2)
 
-AmigaNexus 1.04 is licensed under the **GNU General Public License v2 (GPLv2)** (see [COPYING](COPYING)) and gratefully acknowledges all upstream authors and projects that made it possible:
+AmigaNexus 1.05 is licensed under the **GNU General Public License v2 (GPLv2)** (see [COPYING](COPYING)) and gratefully acknowledges all upstream authors and projects that made it possible:
 
 - **VitaUAE-HD Author**: **radi7777** ([github.com/radi7777/VitaUAE-HD](https://github.com/radi7777/VitaUAE-HD)) — PS Vita backend runtime (threading, ARM JIT memory management, Picasso96 RTG video, `bsdsocket.library`, dynamic VHD/HDF blockfile I/O, WHDLoad runtime, and Auto-Screen crop foundation)
 - **libretro Team & Contributors**: **libretro** ([github.com/libretro](https://github.com/libretro)) — `libretro` API, `uae4arm` libretro core wrapper (`libretro/core`, `libco`), and `libretro-thumbnails` cover artwork integration
 - **uae4arm / uae4arm-rpi Authors**: **TomB**, **Chips-fr** ([github.com/Chips-fr/uae4arm-rpi](https://github.com/Chips-fr/uae4arm-rpi)), **r-type**, and all **uae4arm** contributors
-- **AmigaNexus 1.04 & UAE4ALL2-HD**: **theheroGAC** (MAMEUI 3-pane PS Vita interface, vector button icons, WHDLoad/LHA downloader UI, customizable LiveArea Bubbles, TTF/OTF font engine, virtual keyboards, FTP server, multi-language & theme system, `UAE4ALL2-HD` Vita enhancements)
+- **AmigaNexus 1.05 & UAE4ALL2-HD**: **theheroGAC** (MAMEUI 3-pane PS Vita interface, vector button icons, WHDLoad/LHA downloader UI, customizable LiveArea Bubbles, TTF/OTF font engine, virtual keyboards, FTP server, multi-language & theme system, `UAE4ALL2-HD` Vita enhancements)
 - **UAE / WinUAE Core Authors**: **Bernd Schmidt**, **Toni Wilen**, and contributors
 - **Original UAE4ALL / UAE4ALL2**: **Chui**, **john4p**, **TomB**, **notaz**, **Bernd Schneider**, **Pickle**, **smoku**, **AnotherGuest**, **Anonymous engineer**, **finkel**, **Lubomyr**, **pelya**
 - **PS Vita & Switch UAE Ports**: **Cpasjuste** (original PS Vita UAE4ALL port, SDL-Vita, shaders) and **rsn8887** ([github.com/rsn8887/uae4all2](https://github.com/rsn8887/uae4all2))

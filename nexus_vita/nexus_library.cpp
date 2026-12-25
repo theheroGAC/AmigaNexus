@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <time.h>
 #include <zlib.h>
 #include <openssl/md5.h>
 #include <archive.h>
@@ -24,7 +25,7 @@
 #define NEXUS_PENDING_PATH "ux0:data/amiganexus/pending_launch.bin"
 #define NEXUS_SKIP_SCAN_PATH "ux0:data/amiganexus/skip_scan.flag"
 #define NEXUS_LIB_CACHE_PATH "ux0:data/amiganexus/library.cache"
-#define NEXUS_LIB_CACHE_MAGIC 0x4E584C34u
+#define NEXUS_LIB_CACHE_MAGIC 0x4E584C35u
 
 NexusSettings g_nexus_settings;
 NexusGameEntry *g_nexus_games = NULL;
@@ -44,6 +45,16 @@ static char g_fav_keys[512][128];
 static int g_fav_count = 0;
 static char g_recent_keys[128][128];
 static int g_recent_count = 0;
+
+struct NexusStatEntry {
+    char key[128];
+    uint32_t play_seconds;
+    uint32_t launch_count;
+};
+
+static struct NexusStatEntry g_stats[1024];
+static int g_stat_count = 0;
+static int g_stats_loaded = 0;
 
 static void lower_str(const char *src, char *dst, size_t dst_sz)
 {
@@ -109,6 +120,7 @@ void nexus_ensure_dirs(void)
     nexus_mkdir_p(NEXUS_KICK_DIR);
     nexus_mkdir_p(NEXUS_COVERS_DIR);
     nexus_mkdir_p(NEXUS_SAVES_DIR);
+    nexus_mkdir_p(NEXUS_SHOTS_DIR);
     nexus_mkdir_p(NEXUS_WHD_SYS_DIR);
     nexus_mkdir_p(NEXUS_WHD_SAVES_DIR);
     nexus_mkdir_p(NEXUS_WHD_CACHE_DIR);
@@ -489,6 +501,7 @@ void nexus_settings_defaults(NexusSettings *s)
     s->show_leds = 1;
     s->show_fps = 0;
     s->floppy_sound = 1;
+    s->autosave_exit = 1;
     s->turbo_default = 0;
     s->touch_mouse = 1;
     s->joy_swap = 0;
@@ -503,6 +516,12 @@ void nexus_settings_defaults(NexusSettings *s)
     s->map_mouse_r = NEXUS_BTN_R;
     for (int i = 0; i < NEXUS_KEYMAP_BUTTONS; i++)
         s->map_keys[i] = NEXUS_KEY_NONE;
+    s->autofire_mode = 0;
+    s->autofire_speed = 1;
+    s->mouse_sens = 1;
+    s->p2_mode = 0;
+    s->master_vol = 100;
+    s->floppy_vol = 100;
     snprintf(s->custom_games_dir, sizeof(s->custom_games_dir), "%s", NEXUS_GAMES_DIR);
     snprintf(s->custom_kick_dir, sizeof(s->custom_kick_dir), "%s", NEXUS_KICK_DIR);
     s->custom_font_path[0] = '\0';
@@ -677,6 +696,7 @@ void nexus_settings_load(void)
         else if (!strcmp(k, "show_leds")) g_nexus_settings.show_leds = atoi(v);
         else if (!strcmp(k, "show_fps")) g_nexus_settings.show_fps = atoi(v);
         else if (!strcmp(k, "floppy_sound")) g_nexus_settings.floppy_sound = atoi(v);
+        else if (!strcmp(k, "autosave_exit")) g_nexus_settings.autosave_exit = atoi(v);
         else if (!strcmp(k, "turbo_default")) g_nexus_settings.turbo_default = atoi(v);
         else if (!strcmp(k, "touch_mouse")) g_nexus_settings.touch_mouse = atoi(v);
         else if (!strcmp(k, "joy_swap")) g_nexus_settings.joy_swap = atoi(v);
@@ -695,6 +715,12 @@ void nexus_settings_load(void)
         else if (!strcmp(k, "map_key_triangle")) g_nexus_settings.map_keys[NEXUS_BTN_TRIANGLE] = atoi(v);
         else if (!strcmp(k, "map_key_l")) g_nexus_settings.map_keys[NEXUS_BTN_L] = atoi(v);
         else if (!strcmp(k, "map_key_r")) g_nexus_settings.map_keys[NEXUS_BTN_R] = atoi(v);
+        else if (!strcmp(k, "autofire_mode")) g_nexus_settings.autofire_mode = atoi(v);
+        else if (!strcmp(k, "autofire_speed")) g_nexus_settings.autofire_speed = atoi(v);
+        else if (!strcmp(k, "mouse_sens")) g_nexus_settings.mouse_sens = atoi(v);
+        else if (!strcmp(k, "p2_mode")) g_nexus_settings.p2_mode = atoi(v);
+        else if (!strcmp(k, "master_vol")) g_nexus_settings.master_vol = atoi(v);
+        else if (!strcmp(k, "floppy_vol")) g_nexus_settings.floppy_vol = atoi(v);
         else if (!strcmp(k, "custom_games_dir")) snprintf(g_nexus_settings.custom_games_dir, sizeof(g_nexus_settings.custom_games_dir), "%s", v);
         else if (!strcmp(k, "custom_kick_dir")) snprintf(g_nexus_settings.custom_kick_dir, sizeof(g_nexus_settings.custom_kick_dir), "%s", v);
         else if (!strcmp(k, "custom_font_path")) snprintf(g_nexus_settings.custom_font_path, sizeof(g_nexus_settings.custom_font_path), "%s", v);
@@ -718,6 +744,19 @@ void nexus_settings_load(void)
     if (g_nexus_settings.map_mouse_r < 0 || g_nexus_settings.map_mouse_r >= NEXUS_BTN_COUNT)
         g_nexus_settings.map_mouse_r = NEXUS_BTN_R;
     g_nexus_settings.rear_touch = g_nexus_settings.rear_touch ? 1 : 0;
+    g_nexus_settings.autosave_exit = g_nexus_settings.autosave_exit ? 1 : 0;
+    if (g_nexus_settings.autofire_mode < 0 || g_nexus_settings.autofire_mode > 3)
+        g_nexus_settings.autofire_mode = 0;
+    if (g_nexus_settings.autofire_speed < 0 || g_nexus_settings.autofire_speed > 2)
+        g_nexus_settings.autofire_speed = 1;
+    if (g_nexus_settings.mouse_sens < 0 || g_nexus_settings.mouse_sens > 3)
+        g_nexus_settings.mouse_sens = 1;
+    if (g_nexus_settings.p2_mode < 0 || g_nexus_settings.p2_mode > 2)
+        g_nexus_settings.p2_mode = 0;
+    if (g_nexus_settings.master_vol < 0 || g_nexus_settings.master_vol > 100)
+        g_nexus_settings.master_vol = 100;
+    if (g_nexus_settings.floppy_vol < 0 || g_nexus_settings.floppy_vol > 100)
+        g_nexus_settings.floppy_vol = 100;
     for (int i = 0; i < NEXUS_KEYMAP_BUTTONS; i++) {
         if (g_nexus_settings.map_keys[i] < 0 || g_nexus_settings.map_keys[i] >= NEXUS_KEY_COUNT)
             g_nexus_settings.map_keys[i] = NEXUS_KEY_NONE;
@@ -741,6 +780,7 @@ void nexus_settings_save(void)
     fprintf(f, "show_leds=%d\n", g_nexus_settings.show_leds);
     fprintf(f, "show_fps=%d\n", g_nexus_settings.show_fps);
     fprintf(f, "floppy_sound=%d\n", g_nexus_settings.floppy_sound);
+    fprintf(f, "autosave_exit=%d\n", g_nexus_settings.autosave_exit);
     fprintf(f, "turbo_default=%d\n", g_nexus_settings.turbo_default);
     fprintf(f, "touch_mouse=%d\n", g_nexus_settings.touch_mouse);
     fprintf(f, "joy_swap=%d\n", g_nexus_settings.joy_swap);
@@ -759,6 +799,12 @@ void nexus_settings_save(void)
     fprintf(f, "map_key_triangle=%d\n", g_nexus_settings.map_keys[NEXUS_BTN_TRIANGLE]);
     fprintf(f, "map_key_l=%d\n", g_nexus_settings.map_keys[NEXUS_BTN_L]);
     fprintf(f, "map_key_r=%d\n", g_nexus_settings.map_keys[NEXUS_BTN_R]);
+    fprintf(f, "autofire_mode=%d\n", g_nexus_settings.autofire_mode);
+    fprintf(f, "autofire_speed=%d\n", g_nexus_settings.autofire_speed);
+    fprintf(f, "mouse_sens=%d\n", g_nexus_settings.mouse_sens);
+    fprintf(f, "p2_mode=%d\n", g_nexus_settings.p2_mode);
+    fprintf(f, "master_vol=%d\n", g_nexus_settings.master_vol);
+    fprintf(f, "floppy_vol=%d\n", g_nexus_settings.floppy_vol);
     fprintf(f, "custom_games_dir=%s\n", g_nexus_settings.custom_games_dir);
     fprintf(f, "custom_kick_dir=%s\n", g_nexus_settings.custom_kick_dir);
     fprintf(f, "custom_font_path=%s\n", g_nexus_settings.custom_font_path);
@@ -954,6 +1000,338 @@ void nexus_mark_recent(int game_index)
     for (int i = 0; i < g_nexus_game_count; i++)
         g_nexus_games[i].recent_order = recent_rank(g_nexus_games[i].clean_key);
     nexus_favorites_save();
+}
+
+static int find_stat_idx(const char *key)
+{
+    if (!key || !key[0])
+        return -1;
+    for (int i = 0; i < g_stat_count; i++) {
+        if (!strcasecmp(g_stats[i].key, key))
+            return i;
+    }
+    return -1;
+}
+
+static void stats_save(void)
+{
+    nexus_ensure_dirs();
+    FILE *f = fopen(NEXUS_STATS_PATH, "w");
+    if (!f)
+        return;
+    for (int i = 0; i < g_stat_count; i++)
+        fprintf(f, "%s|%u|%u\n", g_stats[i].key, g_stats[i].play_seconds, g_stats[i].launch_count);
+    fclose(f);
+}
+
+static void apply_stats_to_game(NexusGameEntry *g)
+{
+    if (!g)
+        return;
+    int idx = find_stat_idx(g->clean_key);
+    if (idx >= 0) {
+        g->play_seconds = g_stats[idx].play_seconds;
+        g->launch_count = g_stats[idx].launch_count;
+    } else {
+        g->play_seconds = 0;
+        g->launch_count = 0;
+    }
+}
+
+void nexus_stats_load(void)
+{
+    g_stat_count = 0;
+    g_stats_loaded = 1;
+    FILE *f = fopen(NEXUS_STATS_PATH, "r");
+    if (!f)
+        return;
+    char line[256];
+    while (fgets(line, sizeof(line), f) && g_stat_count < 1024) {
+        trim_crlf(line);
+        char *p2 = strrchr(line, '|');
+        if (!p2)
+            continue;
+        *p2 = '\0';
+        char *p1 = strrchr(line, '|');
+        if (!p1)
+            continue;
+        *p1 = '\0';
+        if (!line[0])
+            continue;
+        struct NexusStatEntry *st = &g_stats[g_stat_count++];
+        snprintf(st->key, sizeof(st->key), "%s", line);
+        st->play_seconds = (uint32_t)strtoul(p1 + 1, NULL, 10);
+        st->launch_count = (uint32_t)strtoul(p2 + 1, NULL, 10);
+    }
+    fclose(f);
+}
+
+void nexus_stats_record_launch(const char *clean_key)
+{
+    if (!clean_key || !clean_key[0])
+        return;
+    if (!g_stats_loaded)
+        nexus_stats_load();
+    int idx = find_stat_idx(clean_key);
+    if (idx < 0) {
+        if (g_stat_count >= 1024)
+            return;
+        idx = g_stat_count++;
+        memset(&g_stats[idx], 0, sizeof(g_stats[idx]));
+        snprintf(g_stats[idx].key, sizeof(g_stats[idx].key), "%s", clean_key);
+    }
+    g_stats[idx].launch_count++;
+    for (int i = 0; i < g_nexus_game_count; i++) {
+        if (!strcasecmp(g_nexus_games[i].clean_key, clean_key)) {
+            g_nexus_games[i].launch_count = g_stats[idx].launch_count;
+            g_nexus_games[i].play_seconds = g_stats[idx].play_seconds;
+        }
+    }
+    stats_save();
+}
+
+void nexus_stats_add_playtime(const char *clean_key, uint32_t add_seconds)
+{
+    if (!clean_key || !clean_key[0] || add_seconds == 0)
+        return;
+    if (!g_stats_loaded)
+        nexus_stats_load();
+    int idx = find_stat_idx(clean_key);
+    if (idx < 0) {
+        if (g_stat_count >= 1024)
+            return;
+        idx = g_stat_count++;
+        memset(&g_stats[idx], 0, sizeof(g_stats[idx]));
+        snprintf(g_stats[idx].key, sizeof(g_stats[idx].key), "%s", clean_key);
+    }
+    g_stats[idx].play_seconds += add_seconds;
+    for (int i = 0; i < g_nexus_game_count; i++) {
+        if (!strcasecmp(g_nexus_games[i].clean_key, clean_key)) {
+            g_nexus_games[i].launch_count = g_stats[idx].launch_count;
+            g_nexus_games[i].play_seconds = g_stats[idx].play_seconds;
+        }
+    }
+    stats_save();
+}
+
+void nexus_format_playtime(uint32_t seconds, char *out, size_t out_sz)
+{
+    if (!out || out_sz == 0)
+        return;
+    if (seconds == 0) {
+        snprintf(out, out_sz, "0m");
+    } else if (seconds < 60u) {
+        snprintf(out, out_sz, "%us", (unsigned)seconds);
+    } else if (seconds < 3600u) {
+        snprintf(out, out_sz, "%um", (unsigned)(seconds / 60u));
+    } else {
+        uint32_t hrs = seconds / 3600u;
+        uint32_t mins = (seconds % 3600u) / 60u;
+        snprintf(out, out_sz, "%uh %02um", (unsigned)hrs, (unsigned)mins);
+    }
+}
+
+static void be32_write(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+static uint32_t be32_read(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static uint32_t dos_block_checksum(const uint8_t blk[512])
+{
+    uint32_t sum = 0;
+    for (int i = 0; i < 128; i++)
+        sum += be32_read(blk + i * 4);
+    return (uint32_t)(0u - sum);
+}
+
+static void sanitize_disk_name(const char *src, const char *fallback, char *out_file, size_t file_sz, char *out_vol, size_t vol_sz)
+{
+    const char *s = (src && src[0]) ? src : fallback;
+    size_t j = 0;
+    for (size_t i = 0; s[i] && j + 1 < file_sz; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ' ')
+            out_file[j++] = (char)c;
+    }
+    while (j > 0 && out_file[j - 1] == ' ')
+        j--;
+    out_file[j] = '\0';
+    if (!out_file[0])
+        snprintf(out_file, file_sz, "%s", fallback);
+    snprintf(out_vol, vol_sz, "%.30s", out_file);
+}
+
+static void pick_unique_disk_path(const char *dir, const char *base, const char *ext, char *out, size_t out_sz)
+{
+    snprintf(out, out_sz, "%s/%s.%s", dir, base, ext);
+    if (!nexus_file_exists(out))
+        return;
+    for (int n = 2; n < 100; n++) {
+        snprintf(out, out_sz, "%s/%s_%d.%s", dir, base, n, ext);
+        if (!nexus_file_exists(out))
+            return;
+    }
+}
+
+static int write_zero_bytes(FILE *f, uint8_t *zbuf, size_t zsz, uint64_t bytes)
+{
+    while (bytes > 0) {
+        size_t chunk = bytes > (uint64_t)zsz ? zsz : (size_t)bytes;
+        if (fwrite(zbuf, 1, chunk, f) != chunk)
+            return 0;
+        bytes -= chunk;
+    }
+    return 1;
+}
+
+static int write_amigados_image(const char *path, const char *vol_name, uint32_t total_blocks, int write_boot_stub)
+{
+    if (!path || total_blocks < 16u)
+        return 0;
+    uint32_t root_blk = (2u + (total_blocks - 1u)) / 2u;
+    uint32_t data_blocks = total_blocks - 2u;
+    uint32_t nbm = (data_blocks + 4063u) / 4064u;
+    if (nbm == 0u || nbm > 25u || root_blk + nbm >= total_blocks)
+        return 0;
+
+    uint8_t *zbuf = (uint8_t *)calloc(1, 65536);
+    if (!zbuf)
+        return 0;
+
+    uint8_t boot[1024];
+    memset(boot, 0, sizeof(boot));
+    boot[0] = 'D';
+    boot[1] = 'O';
+    boot[2] = 'S';
+    boot[3] = 0;
+    if (write_boot_stub) {
+        static const uint8_t stub[38] = {
+            0x43, 0xFA, 0x00, 0x18, 0x4E, 0xAE, 0xFF, 0xA0,
+            0x4A, 0x80, 0x67, 0x0A, 0x20, 0x40, 0x20, 0x68,
+            0x00, 0x16, 0x70, 0x00, 0x4E, 0x75, 0x70, 0xFF,
+            0x4E, 0x75, 'd', 'o', 's', '.', 'l', 'i',
+            'b', 'r', 'a', 'r', 'y', '\0'
+        };
+        be32_write(boot + 8, root_blk);
+        memcpy(boot + 12, stub, sizeof(stub));
+        uint32_t sum = 0;
+        for (int i = 0; i < 256; i++) {
+            uint32_t w = be32_read(boot + i * 4);
+            uint32_t prev = sum;
+            sum += w;
+            if (sum < prev)
+                sum++;
+        }
+        be32_write(boot + 4, ~sum);
+    }
+
+    uint8_t root[512];
+    memset(root, 0, sizeof(root));
+    be32_write(root + 0, 2u);
+    be32_write(root + 12, 72u);
+    be32_write(root + 312, 0xFFFFFFFFu);
+    for (uint32_t b = 0; b < nbm; b++)
+        be32_write(root + 316 + b * 4u, root_blk + 1u + b);
+
+    time_t now = time(NULL);
+    long sec78 = (now > 252460800L) ? ((long)now - 252460800L) : 0L;
+    uint32_t days = (uint32_t)(sec78 / 86400L);
+    uint32_t mins = (uint32_t)((sec78 % 86400L) / 60L);
+    be32_write(root + 420, days);
+    be32_write(root + 424, mins);
+    be32_write(root + 472, days);
+    be32_write(root + 476, mins);
+    be32_write(root + 484, days);
+    be32_write(root + 488, mins);
+
+    size_t vlen = strlen(vol_name);
+    if (vlen > 30)
+        vlen = 30;
+    root[432] = (uint8_t)vlen;
+    if (vlen > 0)
+        memcpy(root + 433, vol_name, vlen);
+    be32_write(root + 508, 1u);
+    be32_write(root + 20, dos_block_checksum(root));
+
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        free(zbuf);
+        return 0;
+    }
+
+    int ok = 1;
+    if (fwrite(boot, 1, sizeof(boot), f) != sizeof(boot))
+        ok = 0;
+    if (ok && !write_zero_bytes(f, zbuf, 65536, (uint64_t)(root_blk - 2u) * 512ull))
+        ok = 0;
+    if (ok && fwrite(root, 1, sizeof(root), f) != sizeof(root))
+        ok = 0;
+
+    for (uint32_t b = 0; b < nbm && ok; b++) {
+        uint8_t bm[512];
+        memset(bm, 0, sizeof(bm));
+        for (uint32_t bit = 0; bit < 4064u; bit++) {
+            uint32_t blk_no = 2u + b * 4064u + bit;
+            if (blk_no < total_blocks && !(blk_no >= root_blk && blk_no <= root_blk + nbm)) {
+                size_t off = (size_t)(1u + (bit >> 5)) * 4u;
+                uint32_t w = be32_read(bm + off);
+                w |= (1u << (bit & 31u));
+                be32_write(bm + off, w);
+            }
+        }
+        be32_write(bm + 0, dos_block_checksum(bm));
+        if (fwrite(bm, 1, sizeof(bm), f) != sizeof(bm))
+            ok = 0;
+    }
+
+    uint32_t after_blk = root_blk + 1u + nbm;
+    if (ok && after_blk < total_blocks) {
+        if (!write_zero_bytes(f, zbuf, 65536, (uint64_t)(total_blocks - after_blk) * 512ull))
+            ok = 0;
+    }
+
+    fflush(f);
+    fclose(f);
+    free(zbuf);
+    if (!ok)
+        remove(path);
+    return ok;
+}
+
+int nexus_create_blank_adf(const char *vol_name, char *out_path, size_t out_sz)
+{
+    nexus_ensure_dirs();
+    char fbase[64], vname[32], path[NEXUS_MAX_PATH];
+    sanitize_disk_name(vol_name, "SaveDisk", fbase, sizeof(fbase), vname, sizeof(vname));
+    pick_unique_disk_path(NEXUS_GAMES_DIR "/floppy", fbase, "adf", path, sizeof(path));
+    if (!write_amigados_image(path, vname, 1760u, 1))
+        return 0;
+    if (out_path && out_sz > 0)
+        snprintf(out_path, out_sz, "%s", path);
+    return 1;
+}
+
+int nexus_create_blank_hdf(const char *vol_name, int size_mb, char *out_path, size_t out_sz)
+{
+    nexus_ensure_dirs();
+    if (size_mb < 2 || size_mb > 48)
+        size_mb = 20;
+    char fbase[64], vname[32], path[NEXUS_MAX_PATH];
+    sanitize_disk_name(vol_name, "WorkHD", fbase, sizeof(fbase), vname, sizeof(vname));
+    pick_unique_disk_path(NEXUS_GAMES_DIR "/hdf", fbase, "hdf", path, sizeof(path));
+    if (!write_amigados_image(path, vname, (uint32_t)size_mb * 2048u, 0))
+        return 0;
+    if (out_path && out_sz > 0)
+        snprintf(out_path, out_sz, "%s", path);
+    return 1;
 }
 
 static int classify_kickstart(const char *name, uint32_t crc, const char *md5_hex, uint32_t sz)
@@ -1406,6 +1784,7 @@ static void add_game_file(const char *full_path, const char *fname, const char *
     g->is_favorite = is_fav_key(g->clean_key);
     g->recent_order = recent_rank(g->clean_key);
     g->has_profile = nexus_has_game_profile(g->clean_key);
+    apply_stats_to_game(g);
 }
 
 static void add_whd_folder(const char *full_path, const char *dname)
@@ -1429,6 +1808,7 @@ static void add_whd_folder(const char *full_path, const char *dname)
     g->is_favorite = is_fav_key(g->clean_key);
     g->recent_order = recent_rank(g->clean_key);
     g->has_profile = nexus_has_game_profile(g->clean_key);
+    apply_stats_to_game(g);
 }
 
 struct ScanCbCtx {
@@ -1515,6 +1895,7 @@ static void add_system_entries(void)
         g->is_favorite = is_fav_key(g->clean_key);
         g->recent_order = recent_rank(g->clean_key);
         g->has_profile = nexus_has_game_profile(g->clean_key);
+        apply_stats_to_game(g);
     }
 }
 
@@ -1556,10 +1937,12 @@ int nexus_load_library_cache(void)
     fclose(f);
     g_nexus_kick_count = hdr.kick_count;
     g_nexus_game_count = hdr.game_count;
+    nexus_stats_load();
     for (int i = 0; i < g_nexus_game_count; i++) {
         g_nexus_games[i].is_favorite = is_fav_key(g_nexus_games[i].clean_key);
         g_nexus_games[i].recent_order = recent_rank(g_nexus_games[i].clean_key);
         g_nexus_games[i].has_profile = nexus_has_game_profile(g_nexus_games[i].clean_key);
+        apply_stats_to_game(&g_nexus_games[i]);
     }
     return 1;
 }
@@ -1587,6 +1970,7 @@ void nexus_scan_library_cb(NexusScanProgressCb cb, void *user)
         return;
     g_nexus_game_count = 0;
     nexus_favorites_load();
+    nexus_stats_load();
 
     struct ScanCbCtx sc;
     sc.cb = cb;

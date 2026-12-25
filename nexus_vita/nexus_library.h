@@ -12,6 +12,7 @@ extern "C" {
 #define NEXUS_KICK_DIR "ux0:data/amiganexus/kickstarts"
 #define NEXUS_COVERS_DIR "ux0:data/amiganexus/covers"
 #define NEXUS_SAVES_DIR "ux0:data/amiganexus/savestates"
+#define NEXUS_SHOTS_DIR "ux0:data/amiganexus/screenshots"
 #define NEXUS_WHD_SYS_DIR "ux0:data/amiganexus/whdload-system"
 #define NEXUS_WHD_SAVES_DIR "ux0:data/amiganexus/WHDSaves"
 #define NEXUS_WHD_CACHE_DIR "ux0:data/amiganexus/whdload_cache"
@@ -21,6 +22,7 @@ extern "C" {
 #define NEXUS_SETTINGS_PATH "ux0:data/amiganexus/nexus_settings.cfg"
 #define NEXUS_FAVORITES_PATH "ux0:data/amiganexus/favorites.txt"
 #define NEXUS_RECENT_PATH "ux0:data/amiganexus/recent.txt"
+#define NEXUS_STATS_PATH "ux0:data/amiganexus/stats.txt"
 
 #define NEXUS_MAX_GAMES 2048
 #define NEXUS_MAX_DISKS 16
@@ -31,7 +33,8 @@ enum NexusThemeId {
     NEXUS_THEME_DARK = 0,
     NEXUS_THEME_LIGHT = 1,
     NEXUS_THEME_WB = 2,
-    NEXUS_THEME_COUNT = 3
+    NEXUS_THEME_OLED = 3,
+    NEXUS_THEME_COUNT = 4
 };
 
 enum NexusPictureMode {
@@ -98,7 +101,8 @@ enum NexusCategoryId {
     NEXUS_CAT_CD = 7,
     NEXUS_CAT_UAE = 8,
     NEXUS_CAT_SYSTEMS = 9,
-    NEXUS_CAT_COUNT = 10
+    NEXUS_CAT_MOST_PLAYED = 10,
+    NEXUS_CAT_COUNT = 11
 };
 
 enum NexusPresetId {
@@ -231,6 +235,7 @@ typedef struct NexusSettings {
     int show_leds;
     int show_fps;
     int floppy_sound;
+    int autosave_exit;
     int turbo_default;
     int touch_mouse;
     int joy_swap;
@@ -244,6 +249,12 @@ typedef struct NexusSettings {
     int map_mouse_l;
     int map_mouse_r;
     int map_keys[NEXUS_KEYMAP_BUTTONS];
+    int autofire_mode;
+    int autofire_speed;
+    int mouse_sens;
+    int p2_mode;
+    int master_vol;
+    int floppy_vol;
     char custom_games_dir[NEXUS_MAX_PATH];
     char custom_kick_dir[NEXUS_MAX_PATH];
     char custom_font_path[NEXUS_MAX_PATH];
@@ -270,6 +281,8 @@ typedef struct NexusGameEntry {
     int is_archive_whd;
     int is_favorite;
     int recent_order;
+    uint32_t play_seconds;
+    uint32_t launch_count;
     int has_profile;
     int preset_hint;
     char cover_path[NEXUS_MAX_PATH];
@@ -324,6 +337,12 @@ void nexus_favorites_load(void);
 void nexus_favorites_save(void);
 void nexus_toggle_favorite(int game_index);
 void nexus_mark_recent(int game_index);
+void nexus_stats_load(void);
+void nexus_stats_record_launch(const char *clean_key);
+void nexus_stats_add_playtime(const char *clean_key, uint32_t add_seconds);
+void nexus_format_playtime(uint32_t seconds, char *out, size_t out_sz);
+int nexus_create_blank_adf(const char *vol_name, char *out_path, size_t out_sz);
+int nexus_create_blank_hdf(const char *vol_name, int size_mb, char *out_path, size_t out_sz);
 
 int nexus_load_game_profile(const char *clean_key, NexusHardwareCfg *out);
 int nexus_save_game_profile(const char *clean_key, const NexusHardwareCfg *hw);

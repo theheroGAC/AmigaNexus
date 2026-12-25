@@ -69,6 +69,7 @@ int nexus_ui_pause_update(uint32_t newly_pressed, uint32_t held, int touch_click
 void nexus_ui_pause_draw(const NexusLaunchContext *ctx, int turbo_on, uint32_t now_ms);
 void nexus_ui_pause_set_status(const char *msg);
 int nexus_ui_slot_exists(const NexusLaunchContext *ctx, int slot);
+void nexus_ui_draw_exit_overlay(const char *msg);
 
 #ifdef __cplusplus
 }
