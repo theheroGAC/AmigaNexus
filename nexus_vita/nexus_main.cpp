@@ -637,6 +637,14 @@ static void draw_picture(vita2d_texture *t, unsigned width, unsigned height, boo
         draw_led_pill(g_pgf, lx, ly, "PWR", gui_data.powerled > 0 ? 1 : 0, 0xFF55EE32u); lx += 56.0f;
         if (!g_nexus_launch.is_cd) {
             draw_led_pill(g_pgf, lx, ly, "DF0", gui_data.drive_motor[0] > 0 ? 1 : 0, 0xFF1498FFu); lx += 56.0f;
+            for (int d = 1; d < 4; d++) {
+                if (currprefs.floppyslots[d].dfxtype >= 0 && currprefs.floppyslots[d].df[0]) {
+                    char dlbl[8];
+                    snprintf(dlbl, sizeof(dlbl), "DF%d", d);
+                    draw_led_pill(g_pgf, lx, ly, dlbl, gui_data.drive_motor[d] > 0 ? 1 : 0, 0xFF1498FFu);
+                    lx += 56.0f;
+                }
+            }
         }
         if (g_nexus_launch.is_whdload || g_nexus_launch.is_hdf || gui_data.hd >= 0) {
             draw_led_pill(g_pgf, lx, ly, "HD", gui_data.hd > 0 ? 1 : 0, 0xFFFFD200u); lx += 56.0f;
@@ -1381,7 +1389,7 @@ static void state_meta_write(const char *uss_path)
         *dot = '\0';
     char path[NEXUS_MAX_PATH];
     snprintf(path, sizeof(path), "%s.png", base);
-    save_screen_png(path, 160, 120);
+    save_screen_png(path, 320, 240);
     snprintf(path, sizeof(path), "%s.txt", base);
     char stamp[32];
     now_stamp(stamp, sizeof(stamp));
@@ -1515,7 +1523,7 @@ static int pause_menu_loop(vita2d_pgf *pgf)
     nexus_vkbd_set_visible(0);
     nexus_vkbd_release_all();
     nexus_ui_pause_open(&g_nexus_launch);
-    nexus_ui_pause_set_drives(currprefs.floppyslots[0].df, currprefs.floppyslots[1].df);
+    nexus_ui_pause_set_drives4(currprefs.floppyslots[0].df, currprefs.floppyslots[1].df, currprefs.floppyslots[2].df, currprefs.floppyslots[3].df);
     int pause_turbo = __atomic_load_n(&g_emu_turbo, __ATOMIC_RELAXED);
     if (g_turbo_active) {
         apply_turbo_state(0);
@@ -1566,11 +1574,14 @@ static int pause_menu_loop(vita2d_pgf *pgf)
             } else {
                 nexus_ui_pause_set_status(nexus_tr(STR_SLOT_FAIL));
             }
-        } else if ((pact == NEXUS_PAUSE_SWAP_DF0 || pact == NEXUS_PAUSE_SWAP_DF1) && disk_path) {
-            int drv = (pact == NEXUS_PAUSE_SWAP_DF1) ? 1 : 0;
-            if (drv == 1 && disk_path[0] && changed_prefs.nr_floppies < 2) {
-                changed_prefs.nr_floppies = currprefs.nr_floppies = 2;
-                changed_prefs.floppyslots[1].dfxtype = currprefs.floppyslots[1].dfxtype = DRV_35_DD;
+        } else if ((pact == NEXUS_PAUSE_SWAP_DF0 || pact == NEXUS_PAUSE_SWAP_DF1 || pact == NEXUS_PAUSE_SWAP_DF2 || pact == NEXUS_PAUSE_SWAP_DF3) && disk_path) {
+            int drv = (pact == NEXUS_PAUSE_SWAP_DF3) ? 3 : ((pact == NEXUS_PAUSE_SWAP_DF2) ? 2 : ((pact == NEXUS_PAUSE_SWAP_DF1) ? 1 : 0));
+            if (drv >= 1 && disk_path[0] && changed_prefs.nr_floppies <= drv) {
+                changed_prefs.nr_floppies = currprefs.nr_floppies = drv + 1;
+                for (int k = 1; k <= drv; k++) {
+                    if (changed_prefs.floppyslots[k].dfxtype < 0)
+                        changed_prefs.floppyslots[k].dfxtype = currprefs.floppyslots[k].dfxtype = DRV_35_DD;
+                }
                 set_config_changed();
             }
             if (disk_path[0]) {
@@ -1586,7 +1597,7 @@ static int pause_menu_loop(vita2d_pgf *pgf)
                 snprintf(smsg, sizeof(smsg), "DF%d: %s", drv, nexus_tr(STR_SLOT_EMPTY));
                 nexus_ui_pause_set_status(smsg);
             }
-            nexus_ui_pause_set_drives(currprefs.floppyslots[0].df, currprefs.floppyslots[1].df);
+            nexus_ui_pause_set_drives4(currprefs.floppyslots[0].df, currprefs.floppyslots[1].df, currprefs.floppyslots[2].df, currprefs.floppyslots[3].df);
         } else if (pact == NEXUS_PAUSE_CAPTURE_COVER) {
             char cpath[NEXUS_MAX_PATH];
             snprintf(cpath, sizeof(cpath), "%s/%s.png", NEXUS_COVERS_DIR, g_nexus_launch.game.clean_key);
@@ -1756,7 +1767,7 @@ static void draw_prep_status(const char *stage, int done_kb, int total_kb, int p
         float tx = (960.0f - ((float)tw + 70.0f)) * 0.5f;
         nexus_font_draw(pgf, (int)tx, 168, c_white, 1.24f, title);
         vita2d_draw_rectangle(tx + (float)tw + 10.0f, 143, 58, 26, c_cyan);
-        nexus_font_draw_fitted(pgf, (int)(tx + (float)tw + 12.0f), 163, 54.0f, 1, c_bg, 0.86f, "1.05");
+        nexus_font_draw_fitted(pgf, (int)(tx + (float)tw + 12.0f), 163, 54.0f, 1, c_bg, 0.86f, "1.06");
 
         nexus_font_draw_fitted(pgf, 24, 212, 912.0f, 1, c_cyan_bright, 0.86f, g_nexus_launch.game.title);
 
@@ -1781,7 +1792,7 @@ static void draw_prep_status(const char *stage, int done_kb, int total_kb, int p
         else if (done_kb > 0)
             snprintf(info, sizeof(info), "%d KB  (%d%%)", done_kb, clamped);
         else
-            snprintf(info, sizeof(info), "WHDLoad / LHA / HDF / CD32 / ADF - AmigaNexus 1.05");
+            snprintf(info, sizeof(info), "WHDLoad / LHA / HDF / CD32 / ADF - AmigaNexus 1.06");
         nexus_font_draw_fitted(pgf, 24, 330, 912.0f, 1, c_dim, 0.72f, info);
     }
 
@@ -2056,7 +2067,7 @@ static void draw_splash_screen(NexusSplashState *st, const char *stage, const ch
         float tx = (960.0f - group_w) * 0.5f;
         nexus_font_draw(st->pgf, (int)tx, 290, c_white, 1.36f, title);
         vita2d_draw_rectangle(tx + (float)tw + 10.0f, 263, 62, 28, c_cyan);
-        nexus_font_draw_fitted(st->pgf, (int)(tx + (float)tw + 12.0f), 285, 58.0f, 1, c_bg, 0.90f, "1.05");
+        nexus_font_draw_fitted(st->pgf, (int)(tx + (float)tw + 12.0f), 285, 58.0f, 1, c_bg, 0.90f, "1.06");
 
         const char *sub = "Amiga Vision Game Launcher for PlayStation Vita";
         nexus_font_draw_fitted(st->pgf, 24, 318, 912.0f, 1, c_cyan_bright, 0.80f, sub);

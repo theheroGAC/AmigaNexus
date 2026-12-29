@@ -170,15 +170,15 @@ static VkbdPalette get_palette(int t)
     VkbdPalette p;
     switch (t) {
     case NEXUS_VKBD_A500:
-        p.bg = 0xFF3E3833u;
-        p.frame = 0xFF201C18u;
-        p.key_bg = 0xFFD9D1C5u;
-        p.key_mod = 0xFFAFA699u;
-        p.key_hi = 0xFF0099FFu;
-        p.key_border = 0xFF5A5248u;
-        p.text = 0xFF1A1816u;
+        p.bg = 0xFF39434Cu;
+        p.frame = 0xFF1F252Bu;
+        p.key_bg = 0xFFD4E6EFu;
+        p.key_mod = 0xFF97B3C4u;
+        p.key_hi = 0xFF1E68D8u;
+        p.key_border = 0xFF596B78u;
+        p.text = 0xFF12171Cu;
         p.text_hi = 0xFFFFFFFFu;
-        p.hint = 0xFFEEE6DAu;
+        p.hint = 0xFFD4E6EFu;
         break;
     case NEXUS_VKBD_WB13:
         p.bg = 0xFFAA5500u;
@@ -456,6 +456,44 @@ static uint32_t apply_alpha(uint32_t col, uint32_t a)
     return (col & 0x00FFFFFFu) | (a << 24);
 }
 
+static int is_dark_keycap(const VKeyDef *k)
+{
+    if (k->is_mod)
+        return 1;
+    switch (k->ak) {
+    case AK_ESC:
+    case AK_F1:
+    case AK_F2:
+    case AK_F3:
+    case AK_F4:
+    case AK_F5:
+    case AK_F6:
+    case AK_F7:
+    case AK_F8:
+    case AK_F9:
+    case AK_F10:
+    case AK_DEL:
+    case AK_HELP:
+    case AK_TAB:
+    case AK_BS:
+    case AK_RET:
+    case AK_UP:
+    case AK_DN:
+    case AK_LF:
+    case AK_RT:
+    case AK_NPLPAREN:
+    case AK_NPRPAREN:
+    case AK_NPDIV:
+    case AK_NPMUL:
+    case AK_NPSUB:
+    case AK_NPADD:
+    case AK_ENT:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 void nexus_vkbd_draw(void *pgf_font, uint32_t now_ms)
 {
     if (!g_visible)
@@ -484,7 +522,7 @@ void nexus_vkbd_draw(void *pgf_font, uint32_t now_ms)
         int is_cur = (i == g_cursor);
         int is_hit = (i == g_active_key && now_ms < g_active_until);
 
-        uint32_t fill = k->is_mod ? p.key_mod : p.key_bg;
+        uint32_t fill = is_dark_keycap(k) ? p.key_mod : p.key_bg;
         uint32_t tcol = p.text;
         if (mod_active || is_hit || is_cur) {
             fill = p.key_hi;
@@ -494,6 +532,10 @@ void nexus_vkbd_draw(void *pgf_font, uint32_t now_ms)
         float x = k->x;
         float y = base_y + k->y;
         vita2d_draw_rectangle(x, y, k->w, k->h, apply_alpha(fill, alpha));
+        if (!mod_active && !is_hit && !is_cur && k->h >= 6.0f) {
+            vita2d_draw_rectangle(x + 1, y + 1, k->w - 2, 1, apply_alpha(0x00FFFFFFu, alpha > 90u ? 90u : alpha));
+            vita2d_draw_rectangle(x + 1, y + k->h - 2, k->w - 2, 1, apply_alpha(0x00000000u, alpha > 50u ? 50u : alpha));
+        }
         vita2d_draw_rectangle(x, y, k->w, 1, p.key_border);
         vita2d_draw_rectangle(x, y + k->h - 1, k->w, 1, p.key_border);
         vita2d_draw_rectangle(x, y, 1, k->h, p.key_border);

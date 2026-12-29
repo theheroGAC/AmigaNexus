@@ -33,6 +33,8 @@ enum NexusPauseAction {
     NEXUS_PAUSE_LOAD_SLOT,
     NEXUS_PAUSE_SWAP_DF0,
     NEXUS_PAUSE_SWAP_DF1,
+    NEXUS_PAUSE_SWAP_DF2,
+    NEXUS_PAUSE_SWAP_DF3,
     NEXUS_PAUSE_CAPTURE_COVER,
     NEXUS_PAUSE_VKBD,
     NEXUS_PAUSE_RESET,
@@ -65,6 +67,7 @@ void nexus_ui_toast(const char *msg, uint32_t duration_ms);
 
 void nexus_ui_pause_open(const NexusLaunchContext *ctx);
 void nexus_ui_pause_set_drives(const char *df0_path, const char *df1_path);
+void nexus_ui_pause_set_drives4(const char *df0_path, const char *df1_path, const char *df2_path, const char *df3_path);
 int nexus_ui_pause_update(uint32_t newly_pressed, uint32_t held, int touch_click, int tx, int ty, int *out_slot, const char **out_disk_path, int *out_turbo);
 void nexus_ui_pause_draw(const NexusLaunchContext *ctx, int turbo_on, uint32_t now_ms);
 void nexus_ui_pause_set_status(const char *msg);

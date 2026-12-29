@@ -25,7 +25,7 @@
 #define NEXUS_PENDING_PATH "ux0:data/amiganexus/pending_launch.bin"
 #define NEXUS_SKIP_SCAN_PATH "ux0:data/amiganexus/skip_scan.flag"
 #define NEXUS_LIB_CACHE_PATH "ux0:data/amiganexus/library.cache"
-#define NEXUS_LIB_CACHE_MAGIC 0x4E584C35u
+#define NEXUS_LIB_CACHE_MAGIC 0x4E584C36u
 
 NexusSettings g_nexus_settings;
 NexusGameEntry *g_nexus_games = NULL;
@@ -55,6 +55,17 @@ struct NexusStatEntry {
 static struct NexusStatEntry g_stats[1024];
 static int g_stat_count = 0;
 static int g_stats_loaded = 0;
+
+struct NexusCustomCatMap {
+    char key[128];
+    uint8_t mask;
+};
+
+static char g_custom_cat_names[NEXUS_MAX_CUSTOM_CATS][32];
+static int g_custom_cat_count = 0;
+static struct NexusCustomCatMap g_custom_cat_map[1024];
+static int g_custom_cat_map_count = 0;
+static int g_custom_cats_loaded = 0;
 
 static void lower_str(const char *src, char *dst, size_t dst_sz)
 {
@@ -132,6 +143,7 @@ void nexus_ensure_dirs(void)
     nexus_mkdir_p(NEXUS_GAMES_DIR "/cd32");
     nexus_mkdir_p(NEXUS_GAMES_DIR "/configs");
     nexus_mkdir_p(NEXUS_FONTS_DIR);
+    nexus_mkdir_p(NEXUS_MANUALS_DIR);
 }
 
 int nexus_file_exists(const char *path)
@@ -382,6 +394,7 @@ void nexus_hw_apply_preset(NexusHardwareCfg *hw, int preset)
     hw->sound_interp = 0;
     hw->floppy_speed = 200;
     hw->df1_enable = 1;
+    hw->floppy_drives = 2;
     hw->jit_cache_kb = 8192;
     hw->fast_copper = 1;
     hw->immediate_blits = 0;
@@ -391,6 +404,8 @@ void nexus_hw_apply_preset(NexusHardwareCfg *hw, int preset)
     hw->map_fire2 = NEXUS_BTN_INHERIT;
     hw->map_up_jump = NEXUS_BTN_INHERIT;
     hw->map_space = NEXUS_BTN_INHERIT;
+    for (int i = 0; i < 4; i++)
+        hw->hdf_slots[i][0] = '\0';
 
     switch (preset) {
     case NEXUS_PRESET_A500:
@@ -467,6 +482,7 @@ void nexus_hw_apply_preset(NexusHardwareCfg *hw, int preset)
         hw->z3_mb = 0;
         hw->rtg_mb = 0;
         hw->df1_enable = 0;
+        hw->floppy_drives = 1;
         break;
     case NEXUS_PRESET_CDTV:
         hw->cpu_model = 68000;
@@ -479,6 +495,7 @@ void nexus_hw_apply_preset(NexusHardwareCfg *hw, int preset)
         hw->z3_mb = 0;
         hw->rtg_mb = 0;
         hw->df1_enable = 0;
+        hw->floppy_drives = 1;
         break;
     default:
         nexus_hw_apply_preset(hw, NEXUS_PRESET_A1200_JIT);
@@ -631,12 +648,17 @@ static void save_hw_kv(FILE *f, const NexusHardwareCfg *hw)
     fprintf(f, "hw_snd_filter=%d\n", hw->sound_filter);
     fprintf(f, "hw_snd_interp=%d\n", hw->sound_interp);
     fprintf(f, "hw_floppy_speed=%d\n", hw->floppy_speed);
-    fprintf(f, "hw_df1=%d\n", hw->df1_enable);
+    fprintf(f, "hw_df1=%d\n", hw->floppy_drives >= 2 ? 1 : 0);
+    fprintf(f, "hw_floppy_drives=%d\n", hw->floppy_drives);
     fprintf(f, "hw_map_fire1=%d\n", hw->map_fire1);
     fprintf(f, "hw_map_fire2=%d\n", hw->map_fire2);
     fprintf(f, "hw_map_up_jump=%d\n", hw->map_up_jump);
     fprintf(f, "hw_map_space=%d\n", hw->map_space);
     fprintf(f, "hw_kick=%s\n", hw->kick_override);
+    fprintf(f, "hw_hdf0=%s\n", hw->hdf_slots[0]);
+    fprintf(f, "hw_hdf1=%s\n", hw->hdf_slots[1]);
+    fprintf(f, "hw_hdf2=%s\n", hw->hdf_slots[2]);
+    fprintf(f, "hw_hdf3=%s\n", hw->hdf_slots[3]);
 }
 
 static void load_hw_kv(const char *k, const char *v, NexusHardwareCfg *hw)
@@ -651,7 +673,10 @@ static void load_hw_kv(const char *k, const char *v, NexusHardwareCfg *hw)
     else if (!strcmp(k, "hw_chip_kb")) hw->chip_kb = atoi(v);
     else if (!strcmp(k, "hw_bogo_kb")) hw->bogo_kb = atoi(v);
     else if (!strcmp(k, "hw_fast_mb")) hw->fast_mb = atoi(v);
-    else if (!strcmp(k, "hw_z3_mb")) hw->z3_mb = atoi(v);
+    else if (!strcmp(k, "hw_z3_mb")) {
+        hw->z3_mb = atoi(v);
+        if (hw->z3_mb == 8) hw->z3_mb = 16;
+    }
     else if (!strcmp(k, "hw_rtg_mb")) hw->rtg_mb = atoi(v);
     else if (!strcmp(k, "hw_fast_copper")) hw->fast_copper = atoi(v);
     else if (!strcmp(k, "hw_imm_blits")) hw->immediate_blits = atoi(v);
@@ -661,12 +686,25 @@ static void load_hw_kv(const char *k, const char *v, NexusHardwareCfg *hw)
     else if (!strcmp(k, "hw_snd_filter")) hw->sound_filter = atoi(v);
     else if (!strcmp(k, "hw_snd_interp")) hw->sound_interp = atoi(v);
     else if (!strcmp(k, "hw_floppy_speed")) hw->floppy_speed = atoi(v);
-    else if (!strcmp(k, "hw_df1")) hw->df1_enable = atoi(v);
+    else if (!strcmp(k, "hw_df1")) {
+        hw->df1_enable = atoi(v);
+        hw->floppy_drives = hw->df1_enable ? 2 : 1;
+    }
+    else if (!strcmp(k, "hw_floppy_drives")) {
+        hw->floppy_drives = atoi(v);
+        if (hw->floppy_drives < 1) hw->floppy_drives = 1;
+        if (hw->floppy_drives > 4) hw->floppy_drives = 4;
+        hw->df1_enable = (hw->floppy_drives >= 2) ? 1 : 0;
+    }
     else if (!strcmp(k, "hw_map_fire1")) hw->map_fire1 = atoi(v);
     else if (!strcmp(k, "hw_map_fire2")) hw->map_fire2 = atoi(v);
     else if (!strcmp(k, "hw_map_up_jump")) hw->map_up_jump = atoi(v);
     else if (!strcmp(k, "hw_map_space")) hw->map_space = atoi(v);
     else if (!strcmp(k, "hw_kick")) snprintf(hw->kick_override, sizeof(hw->kick_override), "%s", v);
+    else if (!strcmp(k, "hw_hdf0")) snprintf(hw->hdf_slots[0], sizeof(hw->hdf_slots[0]), "%s", v);
+    else if (!strcmp(k, "hw_hdf1")) snprintf(hw->hdf_slots[1], sizeof(hw->hdf_slots[1]), "%s", v);
+    else if (!strcmp(k, "hw_hdf2")) snprintf(hw->hdf_slots[2], sizeof(hw->hdf_slots[2]), "%s", v);
+    else if (!strcmp(k, "hw_hdf3")) snprintf(hw->hdf_slots[3], sizeof(hw->hdf_slots[3]), "%s", v);
 }
 
 void nexus_settings_load(void)
@@ -1334,6 +1372,189 @@ int nexus_create_blank_hdf(const char *vol_name, int size_mb, char *out_path, si
     return 1;
 }
 
+static int find_custom_cat_map_idx(const char *key)
+{
+    if (!key || !key[0])
+        return -1;
+    for (int i = 0; i < g_custom_cat_map_count; i++) {
+        if (!strcasecmp(g_custom_cat_map[i].key, key))
+            return i;
+    }
+    return -1;
+}
+
+static void apply_custom_cats_to_game(NexusGameEntry *g)
+{
+    if (!g)
+        return;
+    int idx = find_custom_cat_map_idx(g->clean_key);
+    g->custom_cat_mask = (idx >= 0) ? g_custom_cat_map[idx].mask : 0u;
+}
+
+void nexus_custom_cats_load(void)
+{
+    g_custom_cat_count = 0;
+    g_custom_cat_map_count = 0;
+    g_custom_cats_loaded = 1;
+    FILE *f = fopen(NEXUS_CUSTOM_CATS_PATH, "r");
+    if (!f)
+        return;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        trim_crlf(line);
+        if (!strncmp(line, "tab=", 4)) {
+            if (g_custom_cat_count < NEXUS_MAX_CUSTOM_CATS && line[4]) {
+                snprintf(g_custom_cat_names[g_custom_cat_count++], 32, "%s", line + 4);
+            }
+        } else if (!strncmp(line, "game=", 5) && g_custom_cat_map_count < 1024) {
+            char *sep = strrchr(line + 5, '|');
+            if (!sep)
+                continue;
+            *sep = '\0';
+            if (!line[5])
+                continue;
+            uint8_t m = (uint8_t)(strtoul(sep + 1, NULL, 10) & 0xFFu);
+            if (m) {
+                snprintf(g_custom_cat_map[g_custom_cat_map_count].key, 128, "%s", line + 5);
+                g_custom_cat_map[g_custom_cat_map_count].mask = m;
+                g_custom_cat_map_count++;
+            }
+        }
+    }
+    fclose(f);
+}
+
+void nexus_custom_cats_save(void)
+{
+    nexus_ensure_dirs();
+    FILE *f = fopen(NEXUS_CUSTOM_CATS_PATH, "w");
+    if (!f)
+        return;
+    for (int i = 0; i < g_custom_cat_count; i++)
+        fprintf(f, "tab=%s\n", g_custom_cat_names[i]);
+    uint8_t valid_mask = (g_custom_cat_count >= 8) ? 0xFFu : (uint8_t)((1u << g_custom_cat_count) - 1u);
+    for (int i = 0; i < g_custom_cat_map_count; i++) {
+        uint8_t m = (uint8_t)(g_custom_cat_map[i].mask & valid_mask);
+        if (m)
+            fprintf(f, "game=%s|%u\n", g_custom_cat_map[i].key, (unsigned)m);
+    }
+    fclose(f);
+}
+
+int nexus_custom_cat_count(void)
+{
+    if (!g_custom_cats_loaded)
+        nexus_custom_cats_load();
+    return g_custom_cat_count;
+}
+
+const char *nexus_custom_cat_name(int cat_idx)
+{
+    if (!g_custom_cats_loaded)
+        nexus_custom_cats_load();
+    if (cat_idx < 0 || cat_idx >= g_custom_cat_count)
+        return "";
+    return g_custom_cat_names[cat_idx];
+}
+
+int nexus_custom_cat_create(const char *name)
+{
+    if (!g_custom_cats_loaded)
+        nexus_custom_cats_load();
+    if (!name || !name[0] || g_custom_cat_count >= NEXUS_MAX_CUSTOM_CATS)
+        return -1;
+    char clean[32];
+    size_t j = 0;
+    for (size_t i = 0; name[i] && j + 1 < sizeof(clean); i++) {
+        char c = name[i];
+        if (c == '\n' || c == '\r' || c == '|')
+            c = ' ';
+        clean[j++] = c;
+    }
+    clean[j] = '\0';
+    trim_crlf(clean);
+    if (!clean[0])
+        return -1;
+    for (int i = 0; i < g_custom_cat_count; i++) {
+        if (!strcasecmp(g_custom_cat_names[i], clean))
+            return i;
+    }
+    int idx = g_custom_cat_count++;
+    snprintf(g_custom_cat_names[idx], 32, "%s", clean);
+    nexus_custom_cats_save();
+    return idx;
+}
+
+int nexus_custom_cat_rename(int cat_idx, const char *name)
+{
+    if (!g_custom_cats_loaded)
+        nexus_custom_cats_load();
+    if (cat_idx < 0 || cat_idx >= g_custom_cat_count || !name || !name[0])
+        return 0;
+    char clean[32];
+    snprintf(clean, sizeof(clean), "%s", name);
+    trim_crlf(clean);
+    for (int i = 0; clean[i]; i++) {
+        if (clean[i] == '|') clean[i] = ' ';
+    }
+    if (!clean[0])
+        return 0;
+    snprintf(g_custom_cat_names[cat_idx], 32, "%s", clean);
+    nexus_custom_cats_save();
+    return 1;
+}
+
+void nexus_custom_cat_delete(int cat_idx)
+{
+    if (!g_custom_cats_loaded)
+        nexus_custom_cats_load();
+    if (cat_idx < 0 || cat_idx >= g_custom_cat_count)
+        return;
+    for (int i = cat_idx; i + 1 < g_custom_cat_count; i++)
+        snprintf(g_custom_cat_names[i], 32, "%s", g_custom_cat_names[i + 1]);
+    g_custom_cat_count--;
+
+    uint8_t low_mask = (cat_idx == 0) ? 0u : (uint8_t)((1u << cat_idx) - 1u);
+    for (int i = 0; i < g_custom_cat_map_count; i++) {
+        uint8_t m = g_custom_cat_map[i].mask;
+        g_custom_cat_map[i].mask = (uint8_t)((m & low_mask) | ((m >> (cat_idx + 1)) << cat_idx));
+    }
+    for (int i = 0; i < g_nexus_game_count; i++) {
+        uint8_t m = g_nexus_games[i].custom_cat_mask;
+        g_nexus_games[i].custom_cat_mask = (uint8_t)((m & low_mask) | ((m >> (cat_idx + 1)) << cat_idx));
+    }
+    nexus_custom_cats_save();
+}
+
+void nexus_custom_cat_toggle_game(int cat_idx, int game_index)
+{
+    if (!g_custom_cats_loaded)
+        nexus_custom_cats_load();
+    if (cat_idx < 0 || cat_idx >= g_custom_cat_count || game_index < 0 || game_index >= g_nexus_game_count)
+        return;
+    NexusGameEntry *g = &g_nexus_games[game_index];
+    uint8_t bit = (uint8_t)(1u << cat_idx);
+    int idx = find_custom_cat_map_idx(g->clean_key);
+    if (idx < 0) {
+        if (g_custom_cat_map_count >= 1024)
+            return;
+        idx = g_custom_cat_map_count++;
+        snprintf(g_custom_cat_map[idx].key, 128, "%s", g->clean_key);
+        g_custom_cat_map[idx].mask = bit;
+    } else {
+        g_custom_cat_map[idx].mask ^= bit;
+    }
+    g->custom_cat_mask = g_custom_cat_map[idx].mask;
+    nexus_custom_cats_save();
+}
+
+int nexus_custom_cat_has_game(int cat_idx, const NexusGameEntry *g)
+{
+    if (!g || cat_idx < 0 || cat_idx >= g_custom_cat_count)
+        return 0;
+    return (g->custom_cat_mask & (uint8_t)(1u << cat_idx)) != 0;
+}
+
 static int classify_kickstart(const char *name, uint32_t crc, const char *md5_hex, uint32_t sz)
 {
     if (md5_hex && md5_hex[0]) {
@@ -1785,6 +2006,7 @@ static void add_game_file(const char *full_path, const char *fname, const char *
     g->recent_order = recent_rank(g->clean_key);
     g->has_profile = nexus_has_game_profile(g->clean_key);
     apply_stats_to_game(g);
+    apply_custom_cats_to_game(g);
 }
 
 static void add_whd_folder(const char *full_path, const char *dname)
@@ -1809,6 +2031,7 @@ static void add_whd_folder(const char *full_path, const char *dname)
     g->recent_order = recent_rank(g->clean_key);
     g->has_profile = nexus_has_game_profile(g->clean_key);
     apply_stats_to_game(g);
+    apply_custom_cats_to_game(g);
 }
 
 struct ScanCbCtx {
@@ -1896,6 +2119,7 @@ static void add_system_entries(void)
         g->recent_order = recent_rank(g->clean_key);
         g->has_profile = nexus_has_game_profile(g->clean_key);
         apply_stats_to_game(g);
+        apply_custom_cats_to_game(g);
     }
 }
 
@@ -1937,12 +2161,15 @@ int nexus_load_library_cache(void)
     fclose(f);
     g_nexus_kick_count = hdr.kick_count;
     g_nexus_game_count = hdr.game_count;
+    nexus_favorites_load();
     nexus_stats_load();
+    nexus_custom_cats_load();
     for (int i = 0; i < g_nexus_game_count; i++) {
         g_nexus_games[i].is_favorite = is_fav_key(g_nexus_games[i].clean_key);
         g_nexus_games[i].recent_order = recent_rank(g_nexus_games[i].clean_key);
         g_nexus_games[i].has_profile = nexus_has_game_profile(g_nexus_games[i].clean_key);
         apply_stats_to_game(&g_nexus_games[i]);
+        apply_custom_cats_to_game(&g_nexus_games[i]);
     }
     return 1;
 }
@@ -1971,6 +2198,7 @@ void nexus_scan_library_cb(NexusScanProgressCb cb, void *user)
     g_nexus_game_count = 0;
     nexus_favorites_load();
     nexus_stats_load();
+    nexus_custom_cats_load();
 
     struct ScanCbCtx sc;
     sc.cb = cb;
@@ -2086,16 +2314,32 @@ int nexus_build_launch_context(const NexusGameEntry *g, NexusLaunchContext *out)
         out->hw.sound_interp = g_nexus_settings.global_hw.sound_interp;
         out->hw.floppy_speed = g_nexus_settings.global_hw.floppy_speed;
         out->hw.df1_enable = g_nexus_settings.global_hw.df1_enable;
+        out->hw.floppy_drives = g_nexus_settings.global_hw.floppy_drives >= 1 ? g_nexus_settings.global_hw.floppy_drives : (out->hw.df1_enable ? 2 : 1);
+        if ((g->format == NEXUS_FMT_ADF || g->format == NEXUS_FMT_IPF || g->format == NEXUS_FMT_DMS) && g->disk_count > out->hw.floppy_drives) {
+            int auto_drv = g->disk_count > 4 ? 4 : g->disk_count;
+            if (auto_drv > out->hw.floppy_drives)
+                out->hw.floppy_drives = auto_drv;
+            out->hw.df1_enable = (out->hw.floppy_drives >= 2) ? 1 : 0;
+        }
         out->hw.line_doubling = g_nexus_settings.global_hw.line_doubling;
         out->hw.fast_copper = g_nexus_settings.global_hw.fast_copper;
+        for (int i = 0; i < 4; i++)
+            snprintf(out->hw.hdf_slots[i], sizeof(out->hw.hdf_slots[i]), "%s", g_nexus_settings.global_hw.hdf_slots[i]);
         if ((g->format == NEXUS_FMT_WHDLOAD || g->format == NEXUS_FMT_LHA || g->format == NEXUS_FMT_HDF) && g_nexus_settings.global_hw.jit_enable) {
             out->hw.jit_enable = g_nexus_settings.global_hw.jit_enable;
             out->hw.cpu_model = g_nexus_settings.global_hw.cpu_model >= 68020 ? g_nexus_settings.global_hw.cpu_model : 68030;
             out->hw.fpu_model = g_nexus_settings.global_hw.fpu_model;
+            out->hw.jit_cache_kb = g_nexus_settings.global_hw.jit_cache_kb > 0 ? g_nexus_settings.global_hw.jit_cache_kb : 8192;
             out->hw.z3_mb = g_nexus_settings.global_hw.z3_mb;
             out->hw.rtg_mb = g_nexus_settings.global_hw.rtg_mb;
             out->hw.bsdsocket = g_nexus_settings.global_hw.bsdsocket;
         }
+    } else {
+        if (out->hw.floppy_drives < 1 || out->hw.floppy_drives > 4)
+            out->hw.floppy_drives = out->hw.df1_enable ? 2 : 1;
+        out->hw.df1_enable = (out->hw.floppy_drives >= 2) ? 1 : 0;
+        if (out->hw.jit_enable && out->hw.cpu_model < 68020)
+            out->hw.cpu_model = 68020;
     }
 
     out->is_whdload = (g->format == NEXUS_FMT_WHDLOAD || g->format == NEXUS_FMT_LHA);
@@ -2444,19 +2688,30 @@ int nexus_prepare_vita_launch(const NexusLaunchContext *ctx, char *out_file, siz
                 return 0;
             }
         }
+        vita_core_options.push_back(std::string("ntsc=") + (ctx->hw.ntsc ? "true" : "false"));
+        vita_core_options.push_back(std::string("immediate_blits=") + (ctx->hw.immediate_blits ? "true" : "false"));
+        vita_core_options.push_back(std::string("waiting_blits=") + (ctx->hw.immediate_blits ? "0" : "1"));
+        vita_core_options.push_back(std::string("sound_channels=") + (ctx->hw.sound_stereo ? "stereo" : "mono"));
+        static const char *const cflt_tbl[] = { "off", "emulated", "on" };
+        static const char *const cint_tbl[] = { "none", "anti", "sinc", "rh", "crux" };
+        if (ctx->hw.sound_filter >= 0 && ctx->hw.sound_filter < 3)
+            vita_core_options.push_back(std::string("sound_filter=") + cflt_tbl[ctx->hw.sound_filter]);
+        if (ctx->hw.sound_interp >= 0 && ctx->hw.sound_interp < 5)
+            vita_core_options.push_back(std::string("sound_interpol=") + cint_tbl[ctx->hw.sound_interp]);
         return 1;
     }
 
     Machine m;
     m.name = nexus_preset_name(ctx->hw.preset);
-    if (ctx->hw.cpu_model >= 68040) m.value[M_CPU] = CPU_68040;
-    else if (ctx->hw.cpu_model >= 68030) m.value[M_CPU] = CPU_68030;
-    else if (ctx->hw.cpu_model >= 68020) m.value[M_CPU] = CPU_68020;
-    else if (ctx->hw.cpu_model >= 68010) m.value[M_CPU] = CPU_68010;
+    int eff_cpu = (ctx->hw.jit_enable && ctx->hw.cpu_model < 68020) ? 68020 : ctx->hw.cpu_model;
+    if (eff_cpu >= 68040) m.value[M_CPU] = CPU_68040;
+    else if (eff_cpu >= 68030) m.value[M_CPU] = CPU_68030;
+    else if (eff_cpu >= 68020) m.value[M_CPU] = CPU_68020;
+    else if (eff_cpu >= 68010) m.value[M_CPU] = CPU_68010;
     else m.value[M_CPU] = CPU_68000;
 
-    m.value[M_FPU] = (ctx->hw.fpu_model > 0 && ctx->hw.cpu_model >= 68020) ? 1 : 0;
-    m.value[M_SPEED] = (ctx->hw.jit_enable && ctx->hw.cpu_model >= 68020) ? SPEED_JIT : SPEED_ORIGINAL;
+    m.value[M_FPU] = (ctx->hw.fpu_model > 0 && eff_cpu >= 68020) ? 1 : 0;
+    m.value[M_SPEED] = (ctx->hw.jit_enable && eff_cpu >= 68020) ? SPEED_JIT : SPEED_ORIGINAL;
     m.value[M_CHIPSET] = (ctx->hw.chipset == 2) ? CHIPSET_AGA : (ctx->hw.chipset == 1 ? CHIPSET_ECS : CHIPSET_OCS);
 
     static const int chip_tbl[] = { 512, 1024, 2048, 4096, 8192 };
@@ -2467,7 +2722,7 @@ int nexus_prepare_vita_launch(const NexusLaunchContext *ctx, char *out_file, siz
     m.value[M_CHIP] = nearest_idx(ctx->hw.chip_kb, chip_tbl, 5);
     m.value[M_SLOW] = nearest_idx(ctx->hw.bogo_kb, slow_tbl, 4);
     m.value[M_FAST] = nearest_idx(ctx->hw.fast_mb, fast_tbl, 5);
-    m.value[M_Z3] = nearest_idx(ctx->hw.z3_mb, z3_tbl, 4);
+    m.value[M_Z3] = nearest_idx(ctx->hw.z3_mb == 8 ? 16 : ctx->hw.z3_mb, z3_tbl, 4);
     m.value[M_RTG] = nearest_idx(ctx->hw.rtg_mb, rtg_tbl, 4);
     m.value[M_NET] = ctx->hw.bsdsocket ? 1 : 0;
     m.value[M_TV] = ctx->hw.ntsc ? 1 : 0;
@@ -2486,9 +2741,17 @@ int nexus_prepare_vita_launch(const NexusLaunchContext *ctx, char *out_file, siz
     std::vector<Kickstart> kicks;
     Kickstart fast_k;
     const Kickstart *kp = NULL;
-    if (ctx->hw.kick_override[0]) {
-        if (quick_read_kickstart(ctx->hw.kick_override, fast_k))
+    if (ctx->hw.kick_override[0] && nexus_file_exists(ctx->hw.kick_override)) {
+        if (quick_read_kickstart(ctx->hw.kick_override, fast_k)) {
             kp = &fast_k;
+        } else {
+            fast_k.path = ctx->hw.kick_override;
+            fast_k.file = base_name_ptr(ctx->hw.kick_override);
+            fast_k.major = (ctx->is_whdload || eff_cpu >= 68020) ? 40 : 34;
+            fast_k.minor = 0;
+            fast_k.model = (m.value[M_CHIPSET] == CHIPSET_AGA) ? "A1200" : "A500";
+            kp = &fast_k;
+        }
     } else if (ctx->kick_path[0] && quick_read_kickstart(ctx->kick_path, fast_k) &&
                fast_k.major >= at_least && quick_kick_rank(m, fast_k) == 100) {
         kp = &fast_k;
@@ -2560,17 +2823,52 @@ int nexus_prepare_vita_launch(const NexusLaunchContext *ctx, char *out_file, siz
             vgame.files.push_back(ctx->game.primary_path);
     }
 
+    int ndrv = ctx->hw.floppy_drives;
+    if (ndrv < 1 || ndrv > 4)
+        ndrv = ctx->hw.df1_enable ? 2 : 1;
+
     int vsettings[SETTINGS] = {};
-    vsettings[SET_DF1] = ctx->hw.df1_enable ? 0 : 1;
+    vsettings[SET_DF1] = (ndrv >= 2) ? 0 : 1;
 
     vita_core_drives = true;
     vita_core_options = core_options(vgame, &m, kp, vsettings, "", NEXUS_ROOT_DIR, nexus_rdb_cb);
 
-    if (!ctx->is_whdload && !ctx->is_cd) {
-        vita_core_options.push_back(std::string("nr_floppies=") + (ctx->hw.df1_enable ? "2" : "1"));
-        vita_core_options.push_back(std::string("floppy1type=") + (ctx->hw.df1_enable ? "0" : "-1"));
+    if (uses_jit(m, kp) && ctx->hw.jit_cache_kb > 0) {
+        for (std::string &opt : vita_core_options) {
+            if (!strncmp(opt.c_str(), "cachesize=", 10)) {
+                opt = std::string("cachesize=") + std::to_string(ctx->hw.jit_cache_kb);
+                break;
+            }
+        }
     }
 
+    if (!ctx->is_whdload && !ctx->is_cd) {
+        for (int d = 2; d < ndrv && d < (int)vgame.files.size() && d < 4; d++) {
+            vita_core_options.push_back(std::string("floppy") + std::to_string(d) + "=" + vgame.files[d]);
+        }
+        char nbuf[32];
+        snprintf(nbuf, sizeof(nbuf), "nr_floppies=%d", ndrv);
+        vita_core_options.push_back(nbuf);
+        for (int d = 0; d < 4; d++) {
+            snprintf(nbuf, sizeof(nbuf), "floppy%dtype=%d", d, (d < ndrv) ? 0 : -1);
+            vita_core_options.push_back(nbuf);
+        }
+    }
+
+    int hd_unit = ctx->is_hdf ? 1 : (ctx->is_whdload ? 1 : 0);
+    int hd_start = (ctx->is_hdf || ctx->is_whdload) ? 1 : 0;
+    for (int s = hd_start; s < 4 && hd_unit < 4; s++) {
+        const char *hp = ctx->hw.hdf_slots[s];
+        if (!hp[0] || !nexus_file_exists(hp))
+            continue;
+        if (ctx->is_hdf && !strcasecmp(hp, ctx->game.primary_path))
+            continue;
+        vita_core_options.push_back(hardfile_option(hp, hd_unit++, nexus_is_rdb_hdf(hp) != 0));
+    }
+
+    int fspd = ctx->hw.floppy_speed > 0 ? ctx->hw.floppy_speed : 200;
+    vita_core_options.push_back(std::string("floppy_speed=") + std::to_string(fspd));
+    vita_core_options.push_back(std::string("fast_copper=") + (ctx->hw.fast_copper ? "true" : "false"));
     vita_core_options.push_back(std::string("immediate_blits=") + (ctx->hw.immediate_blits ? "true" : "false"));
     vita_core_options.push_back(std::string("waiting_blits=") + (ctx->hw.immediate_blits ? "0" : "1"));
     vita_core_options.push_back(std::string("sound_channels=") + (ctx->hw.sound_stereo ? "stereo" : "mono"));

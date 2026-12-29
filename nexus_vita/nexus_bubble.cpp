@@ -8,6 +8,8 @@
 #include <psp2/promoterutil.h>
 #include <psp2/sysmodule.h>
 #include <openssl/sha.h>
+#include <archive.h>
+#include <archive_entry.h>
 #include <png.h>
 #include <jpeglib.h>
 #include <ctype.h>
@@ -281,6 +283,10 @@ static void save_bubble_style(const NexusGameEntry *g, const NexusBubbleStyle *s
     fprintf(f, "show_badge=%d\n", st->show_badge);
     fprintf(f, "custom_icon=%s\n", st->custom_icon);
     fprintf(f, "custom_bg=%s\n", st->custom_bg);
+    fprintf(f, "startup_mode=%d\n", st->startup_mode);
+    fprintf(f, "startup_placement=%d\n", st->startup_placement);
+    fprintf(f, "custom_startup=%s\n", st->custom_startup);
+    fprintf(f, "manual_dir=%s\n", st->manual_dir);
     fclose(f);
 }
 
@@ -292,6 +298,8 @@ void nexus_bubble_style_load(const NexusGameEntry *g, NexusBubbleStyle *out_styl
     out_style->icon_mode = NEXUS_BICON_AUTO;
     out_style->bg_mode = NEXUS_BBG_COVER_DARK;
     out_style->show_badge = 1;
+    out_style->startup_mode = NEXUS_BSTART_AUTO;
+    out_style->startup_placement = NEXUS_BPLACE_A1;
     if (!g)
         return;
     snprintf(out_style->title, sizeof(out_style->title), "%s", g->title);
@@ -326,12 +334,125 @@ void nexus_bubble_style_load(const NexusGameEntry *g, NexusBubbleStyle *out_styl
             snprintf(out_style->custom_icon, sizeof(out_style->custom_icon), "%s", v);
         else if (!strcmp(k, "custom_bg"))
             snprintf(out_style->custom_bg, sizeof(out_style->custom_bg), "%s", v);
+        else if (!strcmp(k, "startup_mode"))
+            out_style->startup_mode = atoi(v);
+        else if (!strcmp(k, "startup_placement"))
+            out_style->startup_placement = atoi(v);
+        else if (!strcmp(k, "custom_startup"))
+            snprintf(out_style->custom_startup, sizeof(out_style->custom_startup), "%s", v);
+        else if (!strcmp(k, "manual_dir"))
+            snprintf(out_style->manual_dir, sizeof(out_style->manual_dir), "%s", v);
     }
     fclose(f);
     if (out_style->icon_mode < 0 || out_style->icon_mode >= NEXUS_BICON_COUNT)
         out_style->icon_mode = NEXUS_BICON_AUTO;
     if (out_style->bg_mode < 0 || out_style->bg_mode >= NEXUS_BBG_COUNT)
         out_style->bg_mode = NEXUS_BBG_COVER_DARK;
+    if (out_style->startup_mode < 0 || out_style->startup_mode >= NEXUS_BSTART_COUNT)
+        out_style->startup_mode = NEXUS_BSTART_AUTO;
+    if (out_style->startup_placement < 0 || out_style->startup_placement >= NEXUS_BPLACE_COUNT)
+        out_style->startup_placement = NEXUS_BPLACE_A1;
+    if (!out_style->manual_dir[0]) {
+        auto norm_tok = [](const char *src, char *out, size_t out_sz) {
+            if (!out || out_sz == 0)
+                return;
+            out[0] = '\0';
+            if (!src || !src[0])
+                return;
+            const char *base = strrchr(src, '/');
+            base = base ? (base + 1) : src;
+            char tmp[256];
+            snprintf(tmp, sizeof(tmp), "%s", base);
+            char *dot = strrchr(tmp, '.');
+            if (dot && dot != tmp)
+                *dot = '\0';
+            size_t j = 0;
+            int in_par = 0;
+            int in_brk = 0;
+            for (size_t i = 0; tmp[i] && j + 1 < out_sz; i++) {
+                char c = tmp[i];
+                if (c == '(') { in_par++; continue; }
+                if (c == ')' && in_par > 0) { in_par--; continue; }
+                if (c == '[') { in_brk++; continue; }
+                if (c == ']' && in_brk > 0) { in_brk--; continue; }
+                if (in_par || in_brk)
+                    continue;
+                if (isalnum((unsigned char)c))
+                    out[j++] = (char)tolower((unsigned char)c);
+            }
+            out[j] = '\0';
+        };
+
+        char stem[256] = {0};
+        const char *pb = strrchr(g->primary_path, '/');
+        pb = pb ? (pb + 1) : g->primary_path;
+        snprintf(stem, sizeof(stem), "%s", pb);
+        char *sdot = strrchr(stem, '.');
+        if (sdot && sdot != stem)
+            *sdot = '\0';
+
+        const char *cands[4] = { sk, g->clean_key, g->title, stem };
+        static const char *const mexts[4] = { ".zip", ".png", ".jpg", ".jpeg" };
+        for (int ci = 0; ci < 4 && !out_style->manual_dir[0]; ci++) {
+            if (!cands[ci][0])
+                continue;
+            char mp[NEXUS_MAX_PATH];
+            snprintf(mp, sizeof(mp), "%s/%s", NEXUS_MANUALS_DIR, cands[ci]);
+            if (nexus_dir_exists(mp)) {
+                snprintf(out_style->manual_dir, sizeof(out_style->manual_dir), "%s", mp);
+                break;
+            }
+            for (int ei = 0; ei < 4; ei++) {
+                snprintf(mp, sizeof(mp), "%s/%s%s", NEXUS_MANUALS_DIR, cands[ci], mexts[ei]);
+                if (nexus_file_exists(mp)) {
+                    snprintf(out_style->manual_dir, sizeof(out_style->manual_dir), "%s", mp);
+                    break;
+                }
+            }
+        }
+
+        if (!out_style->manual_dir[0]) {
+            char nk[128], nt[128], ns[128];
+            norm_tok(g->clean_key, nk, sizeof(nk));
+            norm_tok(g->title, nt, sizeof(nt));
+            norm_tok(stem, ns, sizeof(ns));
+            SceUID dfd = sceIoDopen(NEXUS_MANUALS_DIR);
+            if (dfd >= 0) {
+                SceIoDirent ent;
+                while (sceIoDread(dfd, &ent) > 0 && !out_style->manual_dir[0]) {
+                    if (ent.d_name[0] == '.')
+                        continue;
+                    int is_dir = SCE_S_ISDIR(ent.d_stat.st_mode);
+                    size_t nl = strlen(ent.d_name);
+                    int is_ok = is_dir ||
+                                (nl > 4 && (!strcasecmp(ent.d_name + nl - 4, ".zip") || !strcasecmp(ent.d_name + nl - 4, ".png") || !strcasecmp(ent.d_name + nl - 4, ".jpg"))) ||
+                                (nl > 5 && !strcasecmp(ent.d_name + nl - 5, ".jpeg"));
+                    if (!is_ok)
+                        continue;
+                    char ne[128];
+                    norm_tok(ent.d_name, ne, sizeof(ne));
+                    if (!ne[0])
+                        continue;
+                    if ((nk[0] && !strcmp(ne, nk)) || (nt[0] && !strcmp(ne, nt)) || (ns[0] && !strcmp(ne, ns))) {
+                        snprintf(out_style->manual_dir, sizeof(out_style->manual_dir), "%s/%s", NEXUS_MANUALS_DIR, ent.d_name);
+                    }
+                }
+                sceIoDclose(dfd);
+            }
+        }
+
+        if (!out_style->manual_dir[0] && !g->is_archive_whd && nexus_dir_exists(g->primary_path)) {
+            static const char *const sub[4] = { "manual", "Manual", "manuals", "Manuals" };
+            for (int si = 0; si < 4; si++) {
+                char mp[NEXUS_MAX_PATH];
+                snprintf(mp, sizeof(mp), "%s/%s", g->primary_path, sub[si]);
+                if (nexus_dir_exists(mp)) {
+                    snprintf(out_style->manual_dir, sizeof(out_style->manual_dir), "%s", mp);
+                    break;
+                }
+            }
+        }
+    }
 }
 
 int nexus_bubble_supported(const NexusGameEntry *g)
@@ -694,7 +815,7 @@ static void blit_bilinear_mode(uint8_t *dst, int dw, int dh, const uint8_t *src,
     }
 }
 
-static void draw_boing_ball_rgba(uint8_t *img, int iw, int ih, float cx, float cy, float radius)
+static void draw_boing_ball_rgba(uint8_t *img, int iw, int ih, float cx, float cy, float radius, int blue_ball)
 {
     for (int y = (int)(cy - radius - 2); y <= (int)(cy + radius + 2); y++) {
         if (y < 0 || y >= ih) continue;
@@ -712,15 +833,21 @@ static void draw_boing_ball_rgba(uint8_t *img, int iw, int ih, float cx, float c
             float lon = atan2f(xr, zr);
             int rband = (int)floorf((lat / 3.14159265f + 0.5f) * 8.0f);
             int cband = (int)floorf((lon / 3.14159265f + 1.0f) * 8.0f);
-            int is_red = ((rband + cband) & 1) == 0;
+            int is_col = ((rband + cband) & 1) == 0;
             float ndotl = nx * (-0.42f) + ny * (-0.45f) + nz * 0.78f;
             if (ndotl < 0.0f) ndotl = 0.0f;
             float shade = 0.42f + 0.58f * ndotl;
             float rim = 1.0f - nz;
             float spec = powf(ndotl, 14.0f) * 0.38f;
-            float fr = (is_red ? 235.0f : 244.0f) * shade + spec * 255.0f - rim * 20.0f;
-            float fg = (is_red ? 32.0f : 244.0f) * shade + spec * 255.0f - rim * 20.0f;
-            float fb = (is_red ? 36.0f : 248.0f) * shade + spec * 255.0f - rim * 20.0f;
+            float cr = blue_ball ? 24.0f : 235.0f;
+            float cg = blue_ball ? 118.0f : 32.0f;
+            float cb = blue_ball ? 242.0f : 36.0f;
+            float wr = blue_ball ? 236.0f : 244.0f;
+            float wg = blue_ball ? 245.0f : 244.0f;
+            float wb = blue_ball ? 255.0f : 248.0f;
+            float fr = (is_col ? cr : wr) * shade + spec * 255.0f - rim * 20.0f;
+            float fg = (is_col ? cg : wg) * shade + spec * 255.0f - rim * 20.0f;
+            float fb = (is_col ? cb : wb) * shade + spec * 255.0f - rim * 20.0f;
             put_px(img, iw, ih, x, y,
                 (uint8_t)(fr < 0 ? 0 : (fr > 255 ? 255 : fr)),
                 (uint8_t)(fg < 0 ? 0 : (fg > 255 ? 255 : fg)),
@@ -784,7 +911,7 @@ int nexus_bubble_render_preview_rgba(const NexusGameEntry *g, const NexusBubbleS
     if (icon_mode == NEXUS_BICON_CUSTOM && style && style->custom_icon[0]) {
         loaded = decode_image_file(style->custom_icon, &cov, &cw, &ch);
     }
-    if (!loaded && icon_mode != NEXUS_BICON_BOING) {
+    if (!loaded && icon_mode != NEXUS_BICON_BOING && icon_mode != NEXUS_BICON_BLUE_BALL) {
         loaded = decode_cover_rgba(g, &cov, &cw, &ch);
     }
 
@@ -803,7 +930,7 @@ int nexus_bubble_render_preview_rgba(const NexusGameEntry *g, const NexusBubbleS
         for (int gy = 94; gy < 128; gy += 11)
             fill_rect(out_rgba, 128, 128, 0, gy, 128, 1, 24, 78, 120);
         fill_rect(out_rgba, 128, 128, 36, 86, 56, 7, 4, 10, 20);
-        draw_boing_ball_rgba(out_rgba, 128, 128, 64.0f, 52.0f, 34.0f);
+        draw_boing_ball_rgba(out_rgba, 128, 128, 64.0f, 52.0f, 34.0f, icon_mode == NEXUS_BICON_BLUE_BALL ? 1 : 0);
         fill_rect(out_rgba, 128, 128, 6, 98, 116, 18, 10, 22, 42);
         char lbl[18];
         int n = 0;
@@ -1046,78 +1173,395 @@ static int write_indexed_png_8bit(const char *path, const uint8_t *rgba, int w, 
     return 1;
 }
 
-static int generate_startup_png(const NexusGameEntry *g, const NexusBubbleStyle *style, const char *dst_path)
+static uint8_t *g_cached_def_start = NULL;
+static int g_cached_def_start_tried = 0;
+
+static int render_startup_280x158_rgba(const NexusGameEntry *g, const NexusBubbleStyle *style, uint8_t *img, int allow_fallback)
 {
+    int smode = style ? style->startup_mode : NEXUS_BSTART_AUTO;
+    int is_blue = (smode == NEXUS_BSTART_BLUE_BALL) ? 1 : 0;
     uint8_t *cov = NULL;
     int cw = 0, ch = 0;
     int loaded = 0;
-    if (style && style->icon_mode == NEXUS_BICON_CUSTOM && style->custom_icon[0])
-        loaded = decode_image_file(style->custom_icon, &cov, &cw, &ch);
-    if (!loaded && (!style || style->icon_mode != NEXUS_BICON_BOING))
-        loaded = decode_cover_rgba(g, &cov, &cw, &ch);
-    if (!loaded || !cov)
-        return 0;
 
-    uint8_t *img = (uint8_t *)malloc(280u * 158u * 4u);
-    if (!img) {
+    if (smode == NEXUS_BSTART_CUSTOM && style && style->custom_startup[0])
+        loaded = decode_image_file(style->custom_startup, &cov, &cw, &ch);
+    if (!loaded && smode != NEXUS_BSTART_BOING && smode != NEXUS_BSTART_BLUE_BALL) {
+        if (style && style->icon_mode == NEXUS_BICON_CUSTOM && style->custom_icon[0])
+            loaded = decode_image_file(style->custom_icon, &cov, &cw, &ch);
+        if (!loaded)
+            loaded = decode_cover_rgba(g, &cov, &cw, &ch);
+    }
+
+    if ((smode == NEXUS_BSTART_AUTO || smode == NEXUS_BSTART_COVER_ONLY) && (!loaded || !cov)) {
         free(cov);
+        if (!allow_fallback)
+            return 0;
+        if (!g_cached_def_start_tried) {
+            g_cached_def_start_tried = 1;
+            char ap[NEXUS_MAX_PATH];
+            if (resolve_app_asset("sce_sys/livearea/contents/startup.png", ap, sizeof(ap))) {
+                uint8_t *tmp = NULL;
+                int dw = 0, dh = 0;
+                if (decode_image_file(ap, &tmp, &dw, &dh) && tmp) {
+                    g_cached_def_start = (uint8_t *)malloc(280u * 158u * 4u);
+                    if (g_cached_def_start)
+                        blit_bilinear_mode(g_cached_def_start, 280, 158, tmp, dw, dh, 0, 0, 280, 158, 1, 1.0f);
+                    free(tmp);
+                }
+            }
+        }
+        if (g_cached_def_start) {
+            memcpy(img, g_cached_def_start, 280u * 158u * 4u);
+            return 1;
+        }
+        smode = NEXUS_BSTART_BOING;
+    }
+
+    if (smode == NEXUS_BSTART_CUSTOM && loaded && cov) {
+        fill_rect(img, 280, 158, 0, 0, 280, 158, 8, 12, 20);
+        blit_bilinear_mode(img, 280, 158, cov, cw, ch, 0, 0, 280, 158, 1, 1.0f);
+        free(cov);
+    } else if (smode == NEXUS_BSTART_COVER_ONLY && loaded && cov) {
+        fill_rect(img, 280, 158, 0, 0, 280, 158, 8, 12, 20);
+        blit_bilinear_mode(img, 280, 158, cov, cw, ch, 2, 2, 276, 154, 1, 1.0f);
+        free(cov);
+        fill_rect(img, 280, 158, 0, 0, 280, 2, 0, 185, 240);
+        fill_rect(img, 280, 158, 0, 156, 280, 2, 0, 185, 240);
+        fill_rect(img, 280, 158, 0, 0, 2, 158, 0, 185, 240);
+        fill_rect(img, 280, 158, 278, 0, 2, 158, 0, 185, 240);
+    } else {
+        for (int y = 0; y < 158; y++) {
+            uint8_t r = (uint8_t)((is_blue ? 6 : 8) + (y * 12) / 158);
+            uint8_t gr = (uint8_t)((is_blue ? 22 : 20) + (y * 24) / 158);
+            uint8_t b = (uint8_t)((is_blue ? 48 : 38) + (y * 44) / 158);
+            for (int x = 0; x < 280; x++)
+                put_px(img, 280, 158, x, y, r, gr, b);
+        }
+        if (smode != NEXUS_BSTART_BOING && !is_blue && loaded && cov) {
+            fill_rect(img, 280, 158, 10, 10, 102, 138, 16, 40, 72);
+            blit_bilinear_mode(img, 280, 158, cov, cw, ch, 12, 12, 98, 134, 0, 1.0f);
+            free(cov);
+        } else {
+            free(cov);
+            for (int gx = 0; gx < 118; gx += 20)
+                fill_rect(img, 280, 158, gx, 118, 1, 40, 18, 72, 114);
+            for (int gy = 118; gy < 158; gy += 12)
+                fill_rect(img, 280, 158, 0, gy, 118, 1, 18, 72, 114);
+            draw_boing_ball_rgba(img, 280, 158, 58.0f, 74.0f, 40.0f, is_blue);
+        }
+
+        const char *btitle = (style && style->title[0]) ? style->title : g->title;
+        fill_rect(img, 280, 158, 124, 34, 144, 2, 0, 185, 240);
+        draw_mini_text(img, 280, 158, 126, 22, "AMIGA LAUNCHER", 180, 235, 255);
+        char t1[24], t2[24];
+        int p = 0;
+        for (int i = 0; btitle[i] && p < 20; i++)
+            t1[p++] = btitle[i];
+        t1[p] = '\0';
+        draw_mini_text(img, 280, 158, 126, 52, t1, 255, 255, 255);
+        if ((int)strlen(btitle) > 20) {
+            int q = 0;
+            for (int i = 20; btitle[i] && q < 20; i++)
+                t2[q++] = btitle[i];
+            t2[q] = '\0';
+            draw_mini_text(img, 280, 158, 126, 62, t2, 220, 235, 248);
+        }
+        const char *ftag = "WHDLOAD DIRECT";
+        if (g->format == NEXUS_FMT_HDF)
+            ftag = "HARD DISK HDF";
+        else if (g->format == NEXUS_FMT_ADF)
+            ftag = "FLOPPY ADF DIRECT";
+        else if (g->format == NEXUS_FMT_IPF)
+            ftag = "FLOPPY IPF DIRECT";
+        else if (g->format == NEXUS_FMT_DMS)
+            ftag = "FLOPPY DMS DIRECT";
+        else if (g->format == NEXUS_FMT_CD32)
+            ftag = "CD32 CD-ROM";
+        fill_rect(img, 280, 158, 126, 86, 128, 16, 14, 52, 88);
+        draw_mini_text(img, 280, 158, 134, 92, ftag, 75, 240, 255);
+    }
+    return 1;
+}
+
+static int generate_startup_png(const NexusGameEntry *g, const NexusBubbleStyle *style, const char *dst_path)
+{
+    uint8_t *img = (uint8_t *)malloc(280u * 158u * 4u);
+    if (!img)
+        return 0;
+    if (!render_startup_280x158_rgba(g, style, img, 0)) {
+        free(img);
         return 0;
     }
-    for (int y = 0; y < 158; y++) {
-        uint8_t r = (uint8_t)(8 + (y * 12) / 158);
-        uint8_t gr = (uint8_t)(20 + (y * 22) / 158);
-        uint8_t b = (uint8_t)(38 + (y * 38) / 158);
-        for (int x = 0; x < 280; x++)
-            put_px(img, 280, 158, x, y, r, gr, b);
-    }
-    fill_rect(img, 280, 158, 10, 10, 102, 138, 16, 40, 72);
-    blit_bilinear_mode(img, 280, 158, cov, cw, ch, 12, 12, 98, 134, 0, 1.0f);
-    free(cov);
-
-    const char *btitle = (style && style->title[0]) ? style->title : g->title;
-    fill_rect(img, 280, 158, 124, 34, 144, 2, 0, 185, 240);
-    draw_mini_text(img, 280, 158, 126, 22, "AMIGA LAUNCHER", 180, 235, 255);
-    char t1[24], t2[24];
-    int p = 0;
-    for (int i = 0; btitle[i] && p < 20; i++)
-        t1[p++] = btitle[i];
-    t1[p] = '\0';
-    draw_mini_text(img, 280, 158, 126, 52, t1, 255, 255, 255);
-    if ((int)strlen(btitle) > 20) {
-        int q = 0;
-        for (int i = 20; btitle[i] && q < 20; i++)
-            t2[q++] = btitle[i];
-        t2[q] = '\0';
-        draw_mini_text(img, 280, 158, 126, 62, t2, 220, 235, 248);
-    }
-    const char *ftag = "WHDLOAD DIRECT";
-    if (g->format == NEXUS_FMT_HDF)
-        ftag = "HARD DISK HDF";
-    else if (g->format == NEXUS_FMT_ADF)
-        ftag = "FLOPPY ADF DIRECT";
-    else if (g->format == NEXUS_FMT_IPF)
-        ftag = "FLOPPY IPF DIRECT";
-    else if (g->format == NEXUS_FMT_DMS)
-        ftag = "FLOPPY DMS DIRECT";
-    else if (g->format == NEXUS_FMT_CD32)
-        ftag = "CD32 CD-ROM";
-    fill_rect(img, 280, 158, 126, 86, 128, 16, 14, 52, 88);
-    draw_mini_text(img, 280, 158, 134, 92, ftag, 75, 240, 255);
-
     int ok = write_indexed_png_8bit(dst_path, img, 280, 158);
     free(img);
     return ok;
 }
 
-static int generate_bg_png(const NexusGameEntry *g, const NexusBubbleStyle *style, const char *dst_path)
+static int write_bubble_template_xml(int placement, const char *dst_path)
 {
-    int bg_mode = style ? style->bg_mode : NEXUS_BBG_COVER_DARK;
-    if (bg_mode == NEXUS_BBG_NEXUS)
+    static const char *const styles[NEXUS_BPLACE_COUNT] = {
+        "a1", "a2", "a3", "a4", "a5", "psmobile"
+    };
+    int idx = (placement >= 0 && placement < NEXUS_BPLACE_COUNT) ? placement : 0;
+    FILE *f = fopen(dst_path, "wb");
+    if (!f)
+        return 0;
+    fprintf(f,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\n"
+            "<livearea style=\"%s\" format-ver=\"01.00\" content-rev=\"1\">\n"
+            "\t<livearea-background>\n"
+            "\t\t<image>bg.png</image>\n"
+            "\t</livearea-background>\n"
+            "\t\n"
+            "\t<gate>\n"
+            "\t\t<startup-image>startup.png</startup-image>\n"
+            "\t</gate>\n"
+            "</livearea>\n",
+            styles[idx]);
+    fclose(f);
+    return 1;
+}
+
+static int is_manual_img_name(const char *s)
+{
+    if (!s || !s[0])
+        return 0;
+    size_t l = strlen(s);
+    if (l <= 4)
+        return 0;
+    if (!strcasecmp(s + l - 4, ".png") || !strcasecmp(s + l - 4, ".jpg"))
+        return 1;
+    if (l > 5 && !strcasecmp(s + l - 5, ".jpeg"))
+        return 1;
+    return 0;
+}
+
+static int is_manual_zip_name(const char *s)
+{
+    if (!s || !s[0])
+        return 0;
+    size_t l = strlen(s);
+    return l > 4 && !strcasecmp(s + l - 4, ".zip");
+}
+
+static int natcmp_ci(const char *a, const char *b)
+{
+    while (*a && *b) {
+        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
+            while (*a == '0') a++;
+            while (*b == '0') b++;
+            const char *da = a, *db = b;
+            while (isdigit((unsigned char)*da)) da++;
+            while (isdigit((unsigned char)*db)) db++;
+            size_t la = (size_t)(da - a);
+            size_t lb = (size_t)(db - b);
+            if (la != lb)
+                return (la < lb) ? -1 : 1;
+            int dc = strncmp(a, b, la);
+            if (dc != 0)
+                return dc;
+            a = da;
+            b = db;
+        } else {
+            int ca = tolower((unsigned char)*a);
+            int cb = tolower((unsigned char)*b);
+            if (ca != cb)
+                return ca - cb;
+            a++;
+            b++;
+        }
+    }
+    return tolower((unsigned char)*a) - tolower((unsigned char)*b);
+}
+
+static int convert_manual_image_to_vita_png(const char *src_img, const char *dst_png)
+{
+    uint8_t *src = NULL;
+    int sw = 0, sh = 0;
+    if (!decode_image_file(src_img, &src, &sw, &sh) || !src)
+        return 0;
+    uint8_t *page = (uint8_t *)malloc(960u * 544u * 4u);
+    if (!page) {
+        free(src);
+        return 0;
+    }
+    fill_rect(page, 960, 544, 0, 0, 960, 544, 8, 11, 16);
+    blit_bilinear_mode(page, 960, 544, src, sw, sh, 0, 0, 960, 544, 0, 1.0f);
+    free(src);
+    int ok = write_indexed_png_8bit(dst_png, page, 960, 544);
+    free(page);
+    return ok;
+}
+
+static int build_manual_pages(const NexusBubbleStyle *st, NexusBubbleProgressCb cb, void *user)
+{
+    if (!st || !st->manual_dir[0])
         return 0;
 
-    uint8_t *img = (uint8_t *)malloc(840u * 500u * 4u);
-    if (!img)
+    const char *src = st->manual_dir;
+    char names[99][256];
+    int count = 0;
+    int mode = 0;
+
+    if (nexus_dir_exists(src)) {
+        mode = 1;
+        SceUID dfd = sceIoDopen(src);
+        if (dfd < 0)
+            return 0;
+        SceIoDirent ent;
+        while (sceIoDread(dfd, &ent) > 0 && count < 99) {
+            if (ent.d_name[0] == '.' || SCE_S_ISDIR(ent.d_stat.st_mode))
+                continue;
+            if (!is_manual_img_name(ent.d_name))
+                continue;
+            snprintf(names[count++], 256, "%s", ent.d_name);
+        }
+        sceIoDclose(dfd);
+    } else if (nexus_file_exists(src) && is_manual_img_name(src)) {
+        mode = 2;
+        snprintf(names[count++], 256, "%s", src);
+    } else if (nexus_file_exists(src) && is_manual_zip_name(src)) {
+        mode = 3;
+        struct archive *ar = archive_read_new();
+        archive_read_support_format_all(ar);
+        archive_read_support_filter_all(ar);
+        if (archive_read_open_filename(ar, src, 16384) == ARCHIVE_OK) {
+            struct archive_entry *ae = NULL;
+            while (archive_read_next_header(ar, &ae) == ARCHIVE_OK && count < 99) {
+                const char *en = archive_entry_pathname(ae);
+                if (!en || (archive_entry_filetype(ae) & AE_IFMT) == AE_IFDIR)
+                    continue;
+                if (en[0] == '.' || strstr(en, "__MACOSX"))
+                    continue;
+                if (!is_manual_img_name(en))
+                    continue;
+                snprintf(names[count++], 256, "%s", en);
+            }
+        }
+        archive_read_free(ar);
+    } else {
         return 0;
+    }
+
+    if (count == 0)
+        return 0;
+
+    for (int i = 0; i < count; i++) {
+        for (int j = i + 1; j < count; j++) {
+            if (natcmp_ci(names[i], names[j]) > 0) {
+                char tmp[256];
+                memcpy(tmp, names[i], 256);
+                memcpy(names[i], names[j], 256);
+                memcpy(names[j], tmp, 256);
+            }
+        }
+    }
+
+    nexus_mkdir_p(NEXUS_BUBBLE_PKG_TMP "/sce_sys/manual");
+    int page_idx = 0;
+
+    if (mode == 1 || mode == 2) {
+        for (int i = 0; i < count; i++) {
+            char in_p[NEXUS_MAX_PATH], out_p[NEXUS_MAX_PATH], stage[96];
+            if (mode == 1)
+                snprintf(in_p, sizeof(in_p), "%s/%s", src, names[i]);
+            else
+                snprintf(in_p, sizeof(in_p), "%s", names[i]);
+            snprintf(out_p, sizeof(out_p), "%s/sce_sys/manual/%03d.png", NEXUS_BUBBLE_PKG_TMP, page_idx + 1);
+            if (cb) {
+                snprintf(stage, sizeof(stage), "Manuale pagina %d/%d...", i + 1, count);
+                cb(stage, 62 + ((i + 1) * 11) / count, user);
+            }
+            if (convert_manual_image_to_vita_png(in_p, out_p))
+                page_idx++;
+        }
+    } else if (mode == 3) {
+        struct archive *ar = archive_read_new();
+        archive_read_support_format_all(ar);
+        archive_read_support_filter_all(ar);
+        if (archive_read_open_filename(ar, src, 16384) == ARCHIVE_OK) {
+            struct archive_entry *ae = NULL;
+            char extracted[99][NEXUS_MAX_PATH];
+            for (int k = 0; k < 99; k++)
+                extracted[k][0] = '\0';
+            while (archive_read_next_header(ar, &ae) == ARCHIVE_OK) {
+                const char *en = archive_entry_pathname(ae);
+                if (!en)
+                    continue;
+                int match = -1;
+                for (int k = 0; k < count; k++) {
+                    if (!strcmp(names[k], en)) {
+                        match = k;
+                        break;
+                    }
+                }
+                if (match < 0)
+                    continue;
+                char tmp_p[NEXUS_MAX_PATH];
+                snprintf(tmp_p, sizeof(tmp_p), "%s/_man_%03d%s", NEXUS_BUBBLE_PKG_TMP, match,
+                         (strlen(en) > 4 && !strcasecmp(en + strlen(en) - 4, ".png")) ? ".png" : ".jpg");
+                FILE *tf = fopen(tmp_p, "wb");
+                if (tf) {
+                    const void *blk = NULL;
+                    size_t bsz = 0;
+                    la_int64_t boff = 0;
+                    while (archive_read_data_block(ar, &blk, &bsz, &boff) == ARCHIVE_OK) {
+                        if (bsz > 0)
+                            fwrite(blk, 1, bsz, tf);
+                    }
+                    fclose(tf);
+                    snprintf(extracted[match], sizeof(extracted[match]), "%s", tmp_p);
+                }
+            }
+            for (int i = 0; i < count; i++) {
+                if (!extracted[i][0])
+                    continue;
+                char out_p[NEXUS_MAX_PATH], stage[96];
+                snprintf(out_p, sizeof(out_p), "%s/sce_sys/manual/%03d.png", NEXUS_BUBBLE_PKG_TMP, page_idx + 1);
+                if (cb) {
+                    snprintf(stage, sizeof(stage), "Manuale pagina %d/%d...", i + 1, count);
+                    cb(stage, 62 + ((i + 1) * 11) / count, user);
+                }
+                if (convert_manual_image_to_vita_png(extracted[i], out_p))
+                    page_idx++;
+                sceIoRemove(extracted[i]);
+            }
+        }
+        archive_read_free(ar);
+    }
+
+    return page_idx;
+}
+
+static uint8_t *g_cached_def_bg = NULL;
+static int g_cached_def_bg_tried = 0;
+
+static int render_bg_rgba(const NexusGameEntry *g, const NexusBubbleStyle *style, uint8_t *img, int w, int h, int allow_fallback)
+{
+    int bg_mode = style ? style->bg_mode : NEXUS_BBG_COVER_DARK;
+    if (bg_mode == NEXUS_BBG_NEXUS) {
+        if (!allow_fallback)
+            return 0;
+        if (!g_cached_def_bg_tried) {
+            g_cached_def_bg_tried = 1;
+            char ap[NEXUS_MAX_PATH];
+            if (resolve_app_asset("sce_sys/livearea/contents/bg.png", ap, sizeof(ap))) {
+                uint8_t *tmp = NULL;
+                int dw = 0, dh = 0;
+                if (decode_image_file(ap, &tmp, &dw, &dh) && tmp) {
+                    g_cached_def_bg = (uint8_t *)malloc(268u * 160u * 4u);
+                    if (g_cached_def_bg)
+                        blit_bilinear_mode(g_cached_def_bg, 268, 160, tmp, dw, dh, 0, 0, 268, 160, 1, 1.0f);
+                    free(tmp);
+                }
+            }
+        }
+        if (g_cached_def_bg) {
+            blit_bilinear_mode(img, w, h, g_cached_def_bg, 268, 160, 0, 0, w, h, 1, 1.0f);
+            return 1;
+        }
+    }
 
     uint8_t *cov = NULL;
     int cw = 0, ch = 0;
@@ -1129,33 +1573,128 @@ static int generate_bg_png(const NexusGameEntry *g, const NexusBubbleStyle *styl
 
     if (loaded && cov) {
         float dim = (bg_mode == NEXUS_BBG_CUSTOM) ? 0.85f : 0.48f;
-        blit_bilinear_mode(img, 840, 500, cov, cw, ch, 0, 0, 840, 500, 1, dim);
+        blit_bilinear_mode(img, w, h, cov, cw, ch, 0, 0, w, h, 1, dim);
         free(cov);
-        for (int x = 0; x < 840; x++) {
-            for (int y = 0; y < 8; y++)
-                put_px(img, 840, 500, x, y, 0, 120, 180);
-            for (int y = 492; y < 500; y++)
-                put_px(img, 840, 500, x, y, 0, 120, 180);
-        }
+        int bw = (h * 8) / 500;
+        if (bw < 2) bw = 2;
+        fill_rect(img, w, h, 0, 0, w, bw, 0, 120, 180);
+        fill_rect(img, w, h, 0, h - bw, w, bw, 0, 120, 180);
     } else {
-        for (int y = 0; y < 500; y++) {
-            uint8_t r = (uint8_t)(6 + (y * 10) / 500);
-            uint8_t gr = (uint8_t)(16 + (y * 28) / 500);
-            uint8_t b = (uint8_t)(32 + (y * 54) / 500);
-            for (int x = 0; x < 840; x++)
-                put_px(img, 840, 500, x, y, r, gr, b);
+        int is_blue = (bg_mode == NEXUS_BBG_BLUE_BALL) ? 1 : 0;
+        for (int y = 0; y < h; y++) {
+            uint8_t r = (uint8_t)((is_blue ? 4 : 6) + (y * 10) / h);
+            uint8_t gr = (uint8_t)((is_blue ? 18 : 16) + (y * 30) / h);
+            uint8_t b = (uint8_t)((is_blue ? 46 : 32) + (y * 58) / h);
+            for (int x = 0; x < w; x++)
+                put_px(img, w, h, x, y, r, gr, b);
         }
-        for (int gx = 0; gx < 840; gx += 42)
-            fill_rect(img, 840, 500, gx, 370, 1, 130, 18, 72, 114);
-        for (int gy = 370; gy < 500; gy += 22)
-            fill_rect(img, 840, 500, 0, gy, 840, 1, 18, 72, 114);
-        fill_rect(img, 840, 500, 80, 355, 130, 12, 4, 10, 20);
-        draw_boing_ball_rgba(img, 840, 500, 145.0f, 255.0f, 84.0f);
+        int gy0 = (h * 370) / 500;
+        int gx_step = (w * 42) / 840;
+        int gy_step = (h * 22) / 500;
+        if (gx_step < 6) gx_step = 6;
+        if (gy_step < 4) gy_step = 4;
+        for (int gx = 0; gx < w; gx += gx_step)
+            fill_rect(img, w, h, gx, gy0, 1, h - gy0, 18, 72, 114);
+        for (int gy = gy0; gy < h; gy += gy_step)
+            fill_rect(img, w, h, 0, gy, w, 1, 18, 72, 114);
+        int shw = (w * 130) / 840;
+        int shh = (h * 12) / 500;
+        if (shh < 3) shh = 3;
+        fill_rect(img, w, h, (w * 80) / 840, (h * 355) / 500, shw, shh, 4, 10, 20);
+        draw_boing_ball_rgba(img, w, h, (float)w * (145.0f / 840.0f), (float)h * (255.0f / 500.0f), (float)w * (84.0f / 840.0f), is_blue);
     }
+    return 1;
+}
 
+static int generate_bg_png(const NexusGameEntry *g, const NexusBubbleStyle *style, const char *dst_path)
+{
+    int bg_mode = style ? style->bg_mode : NEXUS_BBG_COVER_DARK;
+    if (bg_mode == NEXUS_BBG_NEXUS)
+        return 0;
+
+    uint8_t *img = (uint8_t *)malloc(840u * 500u * 4u);
+    if (!img)
+        return 0;
+    if (!render_bg_rgba(g, style, img, 840, 500, 0)) {
+        free(img);
+        return 0;
+    }
     int ok = write_indexed_png_8bit(dst_path, img, 840, 500);
     free(img);
     return ok;
+}
+
+int nexus_bubble_render_sheet_rgba(const NexusGameEntry *g, const NexusBubbleStyle *style, uint8_t *out_rgba, int out_w, int out_h)
+{
+    if (!g || !out_rgba || out_w < 64 || out_h < 40)
+        return 0;
+
+    render_bg_rgba(g, style, out_rgba, out_w, out_h, 1);
+
+    int place = style ? style->startup_placement : NEXUS_BPLACE_A1;
+    int gw = (out_w * 94) / 268;
+    int gh = (gw * 158) / 280;
+    int gx = (out_w - gw) / 2;
+    int gy = (out_h - gh) / 2;
+
+    switch (place) {
+    case NEXUS_BPLACE_A2:
+        gx = (out_w - gw) / 2;
+        gy = (out_h * 26) / 160;
+        fill_rect(out_rgba, out_w, out_h, 14, out_h - 38, (out_w / 2) - 22, 24, 14, 24, 38);
+        fill_rect(out_rgba, out_w, out_h, (out_w / 2) + 8, out_h - 38, (out_w / 2) - 22, 24, 14, 24, 38);
+        break;
+    case NEXUS_BPLACE_A3:
+        gx = (out_w - gw) / 2;
+        gy = (out_h * 84) / 160;
+        fill_rect(out_rgba, out_w, out_h, 14, 18, out_w - 28, 22, 14, 24, 38);
+        break;
+    case NEXUS_BPLACE_A4:
+        gx = (out_w * 16) / 268;
+        gy = (out_h - gh) / 2;
+        fill_rect(out_rgba, out_w, out_h, gx + gw + 10, 26, out_w - (gx + gw + 24), out_h - 52, 14, 24, 38);
+        break;
+    case NEXUS_BPLACE_A5:
+        gx = (out_w - gw) / 2;
+        gy = (out_h * 18) / 160;
+        for (int i = 0; i < 3; i++) {
+            int fx = 14 + i * ((out_w - 20) / 3);
+            fill_rect(out_rgba, out_w, out_h, fx, gy + gh + 10, ((out_w - 36) / 3), out_h - (gy + gh + 20), 14, 24, 38);
+        }
+        break;
+    case NEXUS_BPLACE_PSM:
+        gx = out_w - gw - (out_w * 14) / 268;
+        gy = out_h - gh - (out_h * 22) / 160;
+        fill_rect(out_rgba, out_w, out_h, 14, 24, gx - 24, out_h - 46, 14, 24, 38);
+        break;
+    default:
+        gx = (out_w - gw) / 2;
+        gy = (out_h - gh) / 2 - 4;
+        fill_rect(out_rgba, out_w, out_h, 12, (out_h / 2) - 18, gx - 20, 36, 14, 24, 38);
+        fill_rect(out_rgba, out_w, out_h, gx + gw + 8, (out_h / 2) - 18, out_w - (gx + gw + 20), 36, 14, 24, 38);
+        break;
+    }
+
+    if (style && style->manual_dir[0]) {
+        fill_rect(out_rgba, out_w, out_h, out_w - 50, 4, 46, 11, 10, 44, 72);
+        draw_mini_text(out_rgba, out_w, out_h, out_w - 46, 7, "MANUAL", 130, 235, 255);
+    }
+
+    uint8_t *s280 = (uint8_t *)malloc(280u * 158u * 4u);
+    if (s280) {
+        if (render_startup_280x158_rgba(g, style, s280, 1)) {
+            fill_rect(out_rgba, out_w, out_h, gx - 2, gy - 2, gw + 4, gh + 16, 4, 10, 18);
+            blit_bilinear_mode(out_rgba, out_w, out_h, s280, 280, 158, gx, gy, gw, gh, 1, 1.0f);
+            fill_rect(out_rgba, out_w, out_h, gx, gy + gh, gw, 12, 10, 52, 92);
+            draw_mini_text(out_rgba, out_w, out_h, gx + (gw / 2) - 10, gy + gh + 3, "START", 255, 255, 255);
+            fill_rect(out_rgba, out_w, out_h, gx - 2, gy - 2, gw + 4, 2, 0, 200, 255);
+            fill_rect(out_rgba, out_w, out_h, gx - 2, gy + gh + 12, gw + 4, 2, 0, 200, 255);
+            fill_rect(out_rgba, out_w, out_h, gx - 2, gy - 2, 2, gh + 16, 0, 200, 255);
+            fill_rect(out_rgba, out_w, out_h, gx + gw, gy - 2, 2, gh + 16, 0, 200, 255);
+        }
+        free(s280);
+    }
+    return 1;
 }
 
 static int build_bubble_param_sfo(const char *src_path, const char *dst_path, const char *title, const char *title_id)
@@ -1463,13 +2002,17 @@ int nexus_bubble_create(NexusGameEntry *g, const NexusBubbleStyle *style, NexusB
         copy_binary_file(src_path, NEXUS_BUBBLE_PKG_TMP "/sce_sys/livearea/contents/bg.png");
     }
 
-    resolve_app_asset("sce_sys/livearea/contents/template.xml", src_path, sizeof(src_path));
-    copy_binary_file(src_path, NEXUS_BUBBLE_PKG_TMP "/sce_sys/livearea/contents/template.xml");
+    if (!write_bubble_template_xml(st.startup_placement, NEXUS_BUBBLE_PKG_TMP "/sce_sys/livearea/contents/template.xml")) {
+        resolve_app_asset("sce_sys/livearea/contents/template.xml", src_path, sizeof(src_path));
+        copy_binary_file(src_path, NEXUS_BUBBLE_PKG_TMP "/sce_sys/livearea/contents/template.xml");
+    }
 
     if (!generate_startup_png(g, &st, NEXUS_BUBBLE_PKG_TMP "/sce_sys/livearea/contents/startup.png")) {
         resolve_app_asset("sce_sys/livearea/contents/startup.png", src_path, sizeof(src_path));
         copy_binary_file(src_path, NEXUS_BUBBLE_PKG_TMP "/sce_sys/livearea/contents/startup.png");
     }
+
+    build_manual_pages(&st, cb, user);
 
     if (cb) cb("Generazione param.sfo & PKG...", 74, user);
     resolve_app_asset("sce_sys/param.sfo", src_path, sizeof(src_path));

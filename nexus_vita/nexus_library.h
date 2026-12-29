@@ -19,14 +19,17 @@ extern "C" {
 #define NEXUS_PROFILES_DIR "ux0:data/amiganexus/profiles"
 #define NEXUS_GAMES_DIR "ux0:data/amiganexus/games"
 #define NEXUS_FONTS_DIR "ux0:data/amiganexus/fonts"
+#define NEXUS_MANUALS_DIR "ux0:data/amiganexus/manuals"
 #define NEXUS_SETTINGS_PATH "ux0:data/amiganexus/nexus_settings.cfg"
 #define NEXUS_FAVORITES_PATH "ux0:data/amiganexus/favorites.txt"
 #define NEXUS_RECENT_PATH "ux0:data/amiganexus/recent.txt"
 #define NEXUS_STATS_PATH "ux0:data/amiganexus/stats.txt"
+#define NEXUS_CUSTOM_CATS_PATH "ux0:data/amiganexus/custom_cats.cfg"
 
 #define NEXUS_MAX_GAMES 2048
 #define NEXUS_MAX_DISKS 16
 #define NEXUS_MAX_KICKS 64
+#define NEXUS_MAX_CUSTOM_CATS 8
 #define NEXUS_MAX_PATH 512
 
 enum NexusThemeId {
@@ -217,11 +220,13 @@ typedef struct NexusHardwareCfg {
     int sound_interp;
     int floppy_speed;
     int df1_enable;
+    int floppy_drives;
     int map_fire1;
     int map_fire2;
     int map_up_jump;
     int map_space;
     char kick_override[NEXUS_MAX_PATH];
+    char hdf_slots[4][NEXUS_MAX_PATH];
 } NexusHardwareCfg;
 
 typedef struct NexusSettings {
@@ -283,6 +288,7 @@ typedef struct NexusGameEntry {
     int recent_order;
     uint32_t play_seconds;
     uint32_t launch_count;
+    uint8_t custom_cat_mask;
     int has_profile;
     int preset_hint;
     char cover_path[NEXUS_MAX_PATH];
@@ -343,6 +349,15 @@ void nexus_stats_add_playtime(const char *clean_key, uint32_t add_seconds);
 void nexus_format_playtime(uint32_t seconds, char *out, size_t out_sz);
 int nexus_create_blank_adf(const char *vol_name, char *out_path, size_t out_sz);
 int nexus_create_blank_hdf(const char *vol_name, int size_mb, char *out_path, size_t out_sz);
+void nexus_custom_cats_load(void);
+void nexus_custom_cats_save(void);
+int nexus_custom_cat_count(void);
+const char *nexus_custom_cat_name(int cat_idx);
+int nexus_custom_cat_create(const char *name);
+int nexus_custom_cat_rename(int cat_idx, const char *name);
+void nexus_custom_cat_delete(int cat_idx);
+void nexus_custom_cat_toggle_game(int cat_idx, int game_index);
+int nexus_custom_cat_has_game(int cat_idx, const NexusGameEntry *g);
 
 int nexus_load_game_profile(const char *clean_key, NexusHardwareCfg *out);
 int nexus_save_game_profile(const char *clean_key, const NexusHardwareCfg *hw);
