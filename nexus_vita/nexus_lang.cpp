@@ -174,7 +174,7 @@ static const char *const g_tr_it[STR_COUNT] = {
     "Operazione stato fallita",
     "Boxart PNG salvata!",
     "Informazioni & Crediti Open Source",
-    "AmigaNexus v1.06 - Frontend MAMEUI + Core ARM JIT per PS Vita",
+    "AmigaNexus v1.07 - Frontend MAMEUI + Core ARM JIT per PS Vita",
     "Licenza: GNU General Public License v2 (GPLv2)",
     "Autore Frontend & Port PS Vita: theheroGAC",
     "Core Emulatore: uae4arm / uae4arm-rpi (TomB, Chips-fr, r-type)",
@@ -304,7 +304,22 @@ static const char *const g_tr_it[STR_COUNT] = {
     "Nessuno",
     "Blue Ball + Titolo",
     "Blue Ball (Boing Blu)",
-    "Amiga Blue Ball Gate"
+    "Amiga Blue Ball Gate",
+    "OpenKick 3.1 ROMs",
+    "Scarica OpenKick v1.0.4 (ROM 3.1 Free)",
+    "Tasti Mod Tastiera",
+    "Toggle ON/OFF",
+    "Click / Tieni Premuto",
+    "Ordinamento Libreria",
+    "Nome A-Z",
+    "Formato",
+    "Piu giocati",
+    "Recenti",
+    "Audit / Lista Kickstart ROM",
+    "Audit Kickstart & OpenKick ROMs",
+    "Nessuna ROM rilevata (Quadrato = OpenKick)",
+    "Elimina Slot",
+    "Gioco Casuale"
 };
 
 static const char *const g_tr_en[STR_COUNT] = {
@@ -465,7 +480,7 @@ static const char *const g_tr_en[STR_COUNT] = {
     "State operation failed",
     "PNG Boxart saved!",
     "About & Open Source Credits",
-    "AmigaNexus v1.06 - MAMEUI Frontend + ARM JIT Core for PS Vita",
+    "AmigaNexus v1.07 - MAMEUI Frontend + ARM JIT Core for PS Vita",
     "License: GNU General Public License v2 (GPLv2)",
     "Frontend & PS Vita Port Author: theheroGAC",
     "Emulator Core: uae4arm / uae4arm-rpi (TomB, Chips-fr, r-type)",
@@ -595,7 +610,22 @@ static const char *const g_tr_en[STR_COUNT] = {
     "None",
     "Blue Ball + Title",
     "Blue Ball (Blue Boing)",
-    "Amiga Blue Ball Gate"
+    "Amiga Blue Ball Gate",
+    "OpenKick 3.1 ROMs",
+    "Download OpenKick v1.0.4 (Free 3.1 ROMs)",
+    "VKBD Modifier Mode",
+    "Toggle ON/OFF",
+    "Direct Click / Hold",
+    "Library Sort",
+    "Name A-Z",
+    "Format",
+    "Most Played",
+    "Recent",
+    "Kickstart ROMs Audit",
+    "Kickstart & OpenKick ROMs Audit",
+    "No ROMs found (Square = OpenKick)",
+    "Delete Slot",
+    "Random Game"
 };
 
 static const char *const g_tr_de[STR_COUNT] = {
@@ -756,7 +786,7 @@ static const char *const g_tr_de[STR_COUNT] = {
     "State Fehler",
     "PNG Cover gespeichert!",
     "Info & Open Source Credits",
-    "AmigaNexus v1.06 - MAMEUI Frontend + ARM JIT Core fuer PS Vita",
+    "AmigaNexus v1.07 - MAMEUI Frontend + ARM JIT Core fuer PS Vita",
     "Lizenz: GNU General Public License v2 (GPLv2)",
     "Frontend & PS Vita Port Autor: theheroGAC",
     "Emulator Core: uae4arm / uae4arm-rpi (TomB, Chips-fr, r-type)",
@@ -886,7 +916,22 @@ static const char *const g_tr_de[STR_COUNT] = {
     "Keins",
     "Blue Ball + Titel",
     "Blue Ball (Blau)",
-    "Amiga Blue Ball Gate"
+    "Amiga Blue Ball Gate",
+    "OpenKick 3.1 ROMs",
+    "OpenKick v1.0.4 laden (Gratis 3.1 ROMs)",
+    "VKBD Mod-Tasten",
+    "Umschalten AN/AUS",
+    "Klick / Halten",
+    "Bibliothek-Sortierung",
+    "Name A-Z",
+    "Format",
+    "Meistgespielt",
+    "Zuletzt",
+    "Kickstart ROMs Pruefung",
+    "Kickstart & OpenKick ROMs Audit",
+    "Keine ROMs gefunden (Viereck = OpenKick)",
+    "Slot loeschen",
+    "Zufallsspiel"
 };
 
 static const char *const g_tr_fr[STR_COUNT] = {
@@ -1047,7 +1092,7 @@ static const char *const g_tr_fr[STR_COUNT] = {
     "Echec sauvegarde",
     "Cover PNG sauvee!",
     "Infos & Credits Open Source",
-    "AmigaNexus v1.06 - Frontend MAMEUI + Core ARM JIT pour PS Vita",
+    "AmigaNexus v1.07 - Frontend MAMEUI + Core ARM JIT pour PS Vita",
     "Licence: GNU General Public License v2 (GPLv2)",
     "Auteur Frontend & Port PS Vita: theheroGAC",
     "Core Emulateur: uae4arm / uae4arm-rpi (TomB, Chips-fr, r-type)",
@@ -1177,7 +1222,22 @@ static const char *const g_tr_fr[STR_COUNT] = {
     "Aucun",
     "Blue Ball + Titre",
     "Blue Ball (Bleu)",
-    "Portail Amiga Blue Ball"
+    "Portail Amiga Blue Ball",
+    "OpenKick 3.1 ROMs",
+    "Telecharger OpenKick v1.0.4 (ROMs 3.1)",
+    "Mode Touches Mod VKBD",
+    "Bascule ON/OFF",
+    "Clic Direct / Maintenir",
+    "Tri Bibliotheque",
+    "Nom A-Z",
+    "Format",
+    "Plus Joues",
+    "Recents",
+    "Audit / Liste Kickstart ROMs",
+    "Audit Kickstart & OpenKick ROMs",
+    "Aucune ROM trouvee (Carre = OpenKick)",
+    "Supprimer Slot",
+    "Jeu Aleatoire"
 };
 
 static const char *const g_tr_es[STR_COUNT] = {
@@ -1338,7 +1398,7 @@ static const char *const g_tr_es[STR_COUNT] = {
     "Error en estado",
     "Portada PNG guardada!",
     "Info & Creditos Open Source",
-    "AmigaNexus v1.06 - Frontend MAMEUI + Core ARM JIT para PS Vita",
+    "AmigaNexus v1.07 - Frontend MAMEUI + Core ARM JIT para PS Vita",
     "Licencia: GNU General Public License v2 (GPLv2)",
     "Autor Frontend & Port PS Vita: theheroGAC",
     "Core Emulador: uae4arm / uae4arm-rpi (TomB, Chips-fr, r-type)",
@@ -1468,7 +1528,22 @@ static const char *const g_tr_es[STR_COUNT] = {
     "Ninguno",
     "Blue Ball + Titulo",
     "Blue Ball (Azul)",
-    "Puerta Amiga Blue Ball"
+    "Puerta Amiga Blue Ball",
+    "OpenKick 3.1 ROMs",
+    "Descargar OpenKick v1.0.4 (ROMs 3.1)",
+    "Modo Teclas Mod VKBD",
+    "Alternar ON/OFF",
+    "Clic Directo / Mantener",
+    "Orden Biblioteca",
+    "Nombre A-Z",
+    "Formato",
+    "Mas Jugados",
+    "Recientes",
+    "Auditoria / Lista Kickstart ROMs",
+    "Auditoria Kickstart & OpenKick ROMs",
+    "Sin ROMs detectadas (Cuadrado = OpenKick)",
+    "Borrar Ranura",
+    "Juego Aleatorio"
 };
 
 static const char *const g_tr_pt[STR_COUNT] = {
@@ -1629,7 +1704,7 @@ static const char *const g_tr_pt[STR_COUNT] = {
     "Erro no estado",
     "Capa PNG salva!",
     "Info & Creditos Open Source",
-    "AmigaNexus v1.06 - Frontend MAMEUI + Core ARM JIT para PS Vita",
+    "AmigaNexus v1.07 - Frontend MAMEUI + Core ARM JIT para PS Vita",
     "Licenca: GNU General Public License v2 (GPLv2)",
     "Autor Frontend & Port PS Vita: theheroGAC",
     "Core Emulador: uae4arm / uae4arm-rpi (TomB, Chips-fr, r-type)",
@@ -1759,7 +1834,22 @@ static const char *const g_tr_pt[STR_COUNT] = {
     "Nenhum",
     "Blue Ball + Titulo",
     "Blue Ball (Azul)",
-    "Portal Amiga Blue Ball"
+    "Portal Amiga Blue Ball",
+    "OpenKick 3.1 ROMs",
+    "Baixar OpenKick v1.0.4 (ROMs 3.1)",
+    "Modo Teclas Mod VKBD",
+    "Alternar ON/OFF",
+    "Clique Direto / Segurar",
+    "Ordenacao Biblioteca",
+    "Nome A-Z",
+    "Formato",
+    "Mais Jogados",
+    "Recentes",
+    "Auditoria / Lista Kickstart ROMs",
+    "Auditoria Kickstart & OpenKick ROMs",
+    "Nenhuma ROM encontrada (Quadrado = OpenKick)",
+    "Excluir Slot",
+    "Jogo Aleatorio"
 };
 
 static int detect_system_lang(void)

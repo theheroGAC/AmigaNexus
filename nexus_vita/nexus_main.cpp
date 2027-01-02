@@ -890,8 +890,20 @@ static const int g_key_ak[NEXUS_KEY_COUNT] = {
     AK_UP, AK_DN, AK_LF, AK_RT,
     AK_F1, AK_F2, AK_F3, AK_F4, AK_F5, AK_F6, AK_F7, AK_F8, AK_F9, AK_F10,
     AK_A, AK_B, AK_C, AK_D, AK_E, AK_F, AK_G, AK_H, AK_I, AK_J, AK_K, AK_L, AK_M,
-    AK_N, AK_O, AK_P, AK_Q, AK_R, AK_S, AK_T, AK_U, AK_V, AK_W, AK_X, AK_Y, AK_Z
+    AK_N, AK_O, AK_P, AK_Q, AK_R, AK_S, AK_T, AK_U, AK_V, AK_W, AK_X, AK_Y, AK_Z,
+    AK_LALT, AK_RALT, AK_LSH, AK_RSH, AK_CTRL, AK_LAMI, AK_RAMI, AK_HELP,
+    AK_0, AK_1, AK_2, AK_3, AK_4, AK_5, AK_6, AK_7, AK_8, AK_9
 };
+
+static int eff_btn_key_id(int b)
+{
+    if (b < 0 || b >= NEXUS_KEYMAP_BUTTONS)
+        return NEXUS_KEY_NONE;
+    int k = g_nexus_launch.hw.map_keys[b];
+    if (k >= 0 && k < NEXUS_KEY_COUNT)
+        return k;
+    return g_nexus_settings.map_keys[b];
+}
 
 static int btn_mask_for_map(int map_id)
 {
@@ -985,7 +997,19 @@ static void read_buttons(void)
         static uint32_t vkbd_prev_held = 0;
         uint32_t vkbd_newly = (vkbd_held & ~vkbd_prev_held) | (raw_newly & ~SCE_CTRL_START);
         vkbd_prev_held = vkbd_held;
-        nexus_vkbd_update(vkbd_newly, vkbd_held, t_down, tx, ty, nexus_get_ticks_ms());
+        int tc = (has_touch_err >= 0) ? (int)fingers.reportNum : 0;
+        if (tc > 4) tc = 4;
+        int tx_arr[4] = {0}, ty_arr[4] = {0};
+        for (int ti = 0; ti < tc; ti++) {
+            tx_arr[ti] = fingers.report[ti].x / 2;
+            ty_arr[ti] = fingers.report[ti].y / 2;
+        }
+        int prev_hold = nexus_vkbd_get_mod_hold();
+        nexus_vkbd_update_multi(vkbd_newly, vkbd_held, tc, tx_arr, ty_arr, nexus_get_ticks_ms());
+        if (nexus_vkbd_get_mod_hold() != prev_hold) {
+            g_nexus_settings.vkbd_mod_hold = nexus_vkbd_get_mod_hold();
+            nexus_settings_save();
+        }
         if (!nexus_vkbd_is_visible()) {
             ignored |= raw_held;
             touchpad_reset();
@@ -1042,7 +1066,7 @@ static void read_buttons(void)
     static int prev_keys[NEXUS_KEYMAP_BUTTONS];
     static int prev_ak[NEXUS_KEYMAP_BUTTONS];
     for (int b = 0; b < NEXUS_KEYMAP_BUTTONS; b++) {
-        int kid = g_nexus_settings.map_keys[b];
+        int kid = eff_btn_key_id(b);
         int ak = (kid > NEXUS_KEY_NONE && kid < NEXUS_KEY_COUNT) ? g_key_ak[kid] : -1;
         int want = (keys_on && ak >= 0 && pressed((unsigned)btn_mask_for_map(b))) ? 1 : 0;
         if (prev_keys[b] && (prev_ak[b] != ak || !want) && prev_ak[b] >= 0)
@@ -1054,6 +1078,8 @@ static void read_buttons(void)
     }
     (void)t_click;
 }
+
+static int16_t stick_axis(uint8_t v);
 
 static void input_poll(void) {}
 
@@ -1082,6 +1108,8 @@ static int16_t input_state(unsigned port, unsigned device, unsigned index, unsig
     if (port == 0 && (id == RETRO_DEVICE_ID_JOYPAD_L2 || id == RETRO_DEVICE_ID_JOYPAD_R2)) {
         int mb = (id == RETRO_DEVICE_ID_JOYPAD_L2) ? g_nexus_settings.map_mouse_l : g_nexus_settings.map_mouse_r;
         bool btn = pressed((unsigned)btn_mask_for_map(mb));
+        if (mb >= 0 && mb < NEXUS_KEYMAP_BUTTONS && eff_btn_key_id(mb) > NEXUS_KEY_NONE)
+            btn = false;
         if (g_nexus_launch.is_cd32 && (mb == NEXUS_BTN_L || mb == NEXUS_BTN_R))
             btn = false;
         if (g_nexus_settings.p2_mode == 1 && (mb == NEXUS_BTN_R || mb == NEXUS_BTN_L))
@@ -1603,6 +1631,7 @@ static int pause_menu_loop(vita2d_pgf *pgf)
             snprintf(cpath, sizeof(cpath), "%s/%s.png", NEXUS_COVERS_DIR, g_nexus_launch.game.clean_key);
             nexus_ui_pause_set_status(save_screen_png(cpath, 640, 480) ? nexus_tr(STR_COVER_SAVED) : nexus_tr(STR_COVER_FAIL));
         } else if (pact == NEXUS_PAUSE_VKBD) {
+            nexus_vkbd_set_mod_hold(g_nexus_settings.vkbd_mod_hold);
             nexus_vkbd_set_visible(1);
             res = NEXUS_PAUSE_RESUME;
             break;
@@ -1767,7 +1796,7 @@ static void draw_prep_status(const char *stage, int done_kb, int total_kb, int p
         float tx = (960.0f - ((float)tw + 70.0f)) * 0.5f;
         nexus_font_draw(pgf, (int)tx, 168, c_white, 1.24f, title);
         vita2d_draw_rectangle(tx + (float)tw + 10.0f, 143, 58, 26, c_cyan);
-        nexus_font_draw_fitted(pgf, (int)(tx + (float)tw + 12.0f), 163, 54.0f, 1, c_bg, 0.86f, "1.06");
+        nexus_font_draw_fitted(pgf, (int)(tx + (float)tw + 12.0f), 163, 54.0f, 1, c_bg, 0.86f, "1.07");
 
         nexus_font_draw_fitted(pgf, 24, 212, 912.0f, 1, c_cyan_bright, 0.86f, g_nexus_launch.game.title);
 
@@ -1792,7 +1821,7 @@ static void draw_prep_status(const char *stage, int done_kb, int total_kb, int p
         else if (done_kb > 0)
             snprintf(info, sizeof(info), "%d KB  (%d%%)", done_kb, clamped);
         else
-            snprintf(info, sizeof(info), "WHDLoad / LHA / HDF / CD32 / ADF - AmigaNexus 1.06");
+            snprintf(info, sizeof(info), "WHDLoad / LHA / HDF / CD32 / ADF - AmigaNexus 1.07");
         nexus_font_draw_fitted(pgf, 24, 330, 912.0f, 1, c_dim, 0.72f, info);
     }
 
@@ -1857,6 +1886,7 @@ static void run_emulation_session(vita2d_pgf *pgf)
     nexus_vkbd_init();
     nexus_vkbd_set_theme(g_nexus_settings.vkbd_theme);
     nexus_vkbd_set_lang(g_nexus_settings.vkbd_lang);
+    nexus_vkbd_set_mod_hold(g_nexus_settings.vkbd_mod_hold);
     nexus_vkbd_set_visible(0);
 
     g_is_floppy_media = (!g_nexus_launch.is_whdload && !g_nexus_launch.is_hdf && !g_nexus_launch.is_cd && !g_nexus_launch.is_system) ? 1 : 0;
@@ -2067,7 +2097,7 @@ static void draw_splash_screen(NexusSplashState *st, const char *stage, const ch
         float tx = (960.0f - group_w) * 0.5f;
         nexus_font_draw(st->pgf, (int)tx, 290, c_white, 1.36f, title);
         vita2d_draw_rectangle(tx + (float)tw + 10.0f, 263, 62, 28, c_cyan);
-        nexus_font_draw_fitted(st->pgf, (int)(tx + (float)tw + 12.0f), 285, 58.0f, 1, c_bg, 0.90f, "1.06");
+        nexus_font_draw_fitted(st->pgf, (int)(tx + (float)tw + 12.0f), 285, 58.0f, 1, c_bg, 0.90f, "1.07");
 
         const char *sub = "Amiga Vision Game Launcher for PlayStation Vita";
         nexus_font_draw_fitted(st->pgf, 24, 318, 912.0f, 1, c_cyan_bright, 0.80f, sub);

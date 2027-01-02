@@ -195,6 +195,24 @@ enum NexusKeyId {
     NEXUS_KEY_X,
     NEXUS_KEY_Y,
     NEXUS_KEY_Z,
+    NEXUS_KEY_LALT,
+    NEXUS_KEY_RALT,
+    NEXUS_KEY_LSH,
+    NEXUS_KEY_RSH,
+    NEXUS_KEY_CTRL,
+    NEXUS_KEY_LAMI,
+    NEXUS_KEY_RAMI,
+    NEXUS_KEY_HELP,
+    NEXUS_KEY_0,
+    NEXUS_KEY_1,
+    NEXUS_KEY_2,
+    NEXUS_KEY_3,
+    NEXUS_KEY_4,
+    NEXUS_KEY_5,
+    NEXUS_KEY_6,
+    NEXUS_KEY_7,
+    NEXUS_KEY_8,
+    NEXUS_KEY_9,
     NEXUS_KEY_COUNT
 };
 
@@ -225,6 +243,7 @@ typedef struct NexusHardwareCfg {
     int map_fire2;
     int map_up_jump;
     int map_space;
+    int map_keys[NEXUS_KEYMAP_BUTTONS];
     char kick_override[NEXUS_MAX_PATH];
     char hdf_slots[4][NEXUS_MAX_PATH];
 } NexusHardwareCfg;
@@ -234,6 +253,7 @@ typedef struct NexusSettings {
     int theme;
     int font_id;
     int font_size;
+    int lib_sort;
     int picture_mode;
     int filter_mode;
     int scanlines;
@@ -246,6 +266,7 @@ typedef struct NexusSettings {
     int joy_swap;
     int vkbd_theme;
     int vkbd_lang;
+    int vkbd_mod_hold;
     int map_fire1;
     int map_fire2;
     int map_up_jump;
@@ -333,6 +354,7 @@ void nexus_settings_defaults(NexusSettings *s);
 void nexus_hw_apply_preset(NexusHardwareCfg *hw, int preset);
 const char *nexus_preset_name(int preset);
 void nexus_apply_ctrl_preset(int *fire1, int *fire2, int *up_jump, int *space, int preset_id);
+void nexus_apply_ctrl_preset_keys(int *fire1, int *fire2, int *up_jump, int *space, int *map_keys, int preset_id);
 int nexus_detect_ctrl_preset(int fire1, int fire2, int up_jump, int space);
 const char *nexus_format_tag(int fmt);
 uint32_t nexus_format_color(int fmt);

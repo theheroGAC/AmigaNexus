@@ -404,6 +404,8 @@ void nexus_hw_apply_preset(NexusHardwareCfg *hw, int preset)
     hw->map_fire2 = NEXUS_BTN_INHERIT;
     hw->map_up_jump = NEXUS_BTN_INHERIT;
     hw->map_space = NEXUS_BTN_INHERIT;
+    for (int i = 0; i < NEXUS_KEYMAP_BUTTONS; i++)
+        hw->map_keys[i] = NEXUS_BTN_INHERIT;
     for (int i = 0; i < 4; i++)
         hw->hdf_slots[i][0] = '\0';
 
@@ -512,6 +514,7 @@ void nexus_settings_defaults(NexusSettings *s)
     s->theme = NEXUS_THEME_DARK;
     s->font_id = NEXUS_FONT_PGF;
     s->font_size = NEXUS_FSIZE_10;
+    s->lib_sort = 0;
     s->picture_mode = NEXUS_PIC_AUTO43;
     s->filter_mode = NEXUS_FILTER_SHARP;
     s->scanlines = NEXUS_SCAN_OFF;
@@ -524,6 +527,7 @@ void nexus_settings_defaults(NexusSettings *s)
     s->joy_swap = 0;
     s->vkbd_theme = 1;
     s->vkbd_lang = 0;
+    s->vkbd_mod_hold = 0;
     s->map_fire1 = NEXUS_BTN_CROSS;
     s->map_fire2 = NEXUS_BTN_CIRCLE;
     s->map_up_jump = NEXUS_BTN_SQUARE;
@@ -559,10 +563,29 @@ const char *nexus_preset_name(int preset)
     }
 }
 
-void nexus_apply_ctrl_preset(int *fire1, int *fire2, int *up_jump, int *space, int preset_id)
+void nexus_apply_ctrl_preset_keys(int *fire1, int *fire2, int *up_jump, int *space, int *map_keys, int preset_id)
 {
     if (!fire1 || !fire2 || !up_jump || !space)
         return;
+    if (preset_id == 3) {
+        *fire1 = NEXUS_BTN_NONE;
+        *fire2 = NEXUS_BTN_NONE;
+        *up_jump = NEXUS_BTN_NONE;
+        *space = NEXUS_BTN_NONE;
+        if (map_keys) {
+            map_keys[NEXUS_BTN_CROSS] = NEXUS_KEY_DOWN;
+            map_keys[NEXUS_BTN_CIRCLE] = NEXUS_KEY_RETURN;
+            map_keys[NEXUS_BTN_SQUARE] = NEXUS_KEY_SPACE;
+            map_keys[NEXUS_BTN_TRIANGLE] = NEXUS_KEY_LSH;
+            map_keys[NEXUS_BTN_L] = NEXUS_KEY_LALT;
+            map_keys[NEXUS_BTN_R] = NEXUS_KEY_RALT;
+        }
+        return;
+    }
+    if (map_keys) {
+        for (int i = 0; i < NEXUS_KEYMAP_BUTTONS; i++)
+            map_keys[i] = NEXUS_KEY_NONE;
+    }
     if (preset_id == 1) {
         *up_jump = NEXUS_BTN_CROSS;
         *fire1 = NEXUS_BTN_SQUARE;
@@ -581,6 +604,11 @@ void nexus_apply_ctrl_preset(int *fire1, int *fire2, int *up_jump, int *space, i
     }
 }
 
+void nexus_apply_ctrl_preset(int *fire1, int *fire2, int *up_jump, int *space, int preset_id)
+{
+    nexus_apply_ctrl_preset_keys(fire1, fire2, up_jump, space, NULL, preset_id);
+}
+
 int nexus_detect_ctrl_preset(int fire1, int fire2, int up_jump, int space)
 {
     if (fire1 == NEXUS_BTN_CROSS && fire2 == NEXUS_BTN_CIRCLE && up_jump == NEXUS_BTN_SQUARE && space == NEXUS_BTN_TRIANGLE)
@@ -589,7 +617,9 @@ int nexus_detect_ctrl_preset(int fire1, int fire2, int up_jump, int space)
         return 1;
     if (fire1 == NEXUS_BTN_CROSS && fire2 == NEXUS_BTN_CIRCLE && up_jump == NEXUS_BTN_TRIANGLE && space == NEXUS_BTN_SQUARE)
         return 2;
-    return 3;
+    if (fire1 == NEXUS_BTN_NONE && fire2 == NEXUS_BTN_NONE && up_jump == NEXUS_BTN_NONE && space == NEXUS_BTN_NONE)
+        return 3;
+    return 4;
 }
 
 const char *nexus_format_tag(int fmt)
@@ -654,6 +684,12 @@ static void save_hw_kv(FILE *f, const NexusHardwareCfg *hw)
     fprintf(f, "hw_map_fire2=%d\n", hw->map_fire2);
     fprintf(f, "hw_map_up_jump=%d\n", hw->map_up_jump);
     fprintf(f, "hw_map_space=%d\n", hw->map_space);
+    fprintf(f, "hw_key_cross=%d\n", hw->map_keys[NEXUS_BTN_CROSS]);
+    fprintf(f, "hw_key_circle=%d\n", hw->map_keys[NEXUS_BTN_CIRCLE]);
+    fprintf(f, "hw_key_square=%d\n", hw->map_keys[NEXUS_BTN_SQUARE]);
+    fprintf(f, "hw_key_triangle=%d\n", hw->map_keys[NEXUS_BTN_TRIANGLE]);
+    fprintf(f, "hw_key_l=%d\n", hw->map_keys[NEXUS_BTN_L]);
+    fprintf(f, "hw_key_r=%d\n", hw->map_keys[NEXUS_BTN_R]);
     fprintf(f, "hw_kick=%s\n", hw->kick_override);
     fprintf(f, "hw_hdf0=%s\n", hw->hdf_slots[0]);
     fprintf(f, "hw_hdf1=%s\n", hw->hdf_slots[1]);
@@ -700,6 +736,12 @@ static void load_hw_kv(const char *k, const char *v, NexusHardwareCfg *hw)
     else if (!strcmp(k, "hw_map_fire2")) hw->map_fire2 = atoi(v);
     else if (!strcmp(k, "hw_map_up_jump")) hw->map_up_jump = atoi(v);
     else if (!strcmp(k, "hw_map_space")) hw->map_space = atoi(v);
+    else if (!strcmp(k, "hw_key_cross")) hw->map_keys[NEXUS_BTN_CROSS] = atoi(v);
+    else if (!strcmp(k, "hw_key_circle")) hw->map_keys[NEXUS_BTN_CIRCLE] = atoi(v);
+    else if (!strcmp(k, "hw_key_square")) hw->map_keys[NEXUS_BTN_SQUARE] = atoi(v);
+    else if (!strcmp(k, "hw_key_triangle")) hw->map_keys[NEXUS_BTN_TRIANGLE] = atoi(v);
+    else if (!strcmp(k, "hw_key_l")) hw->map_keys[NEXUS_BTN_L] = atoi(v);
+    else if (!strcmp(k, "hw_key_r")) hw->map_keys[NEXUS_BTN_R] = atoi(v);
     else if (!strcmp(k, "hw_kick")) snprintf(hw->kick_override, sizeof(hw->kick_override), "%s", v);
     else if (!strcmp(k, "hw_hdf0")) snprintf(hw->hdf_slots[0], sizeof(hw->hdf_slots[0]), "%s", v);
     else if (!strcmp(k, "hw_hdf1")) snprintf(hw->hdf_slots[1], sizeof(hw->hdf_slots[1]), "%s", v);
@@ -728,6 +770,7 @@ void nexus_settings_load(void)
         else if (!strcmp(k, "theme")) g_nexus_settings.theme = atoi(v);
         else if (!strcmp(k, "font_id")) g_nexus_settings.font_id = atoi(v);
         else if (!strcmp(k, "font_size")) g_nexus_settings.font_size = atoi(v);
+        else if (!strcmp(k, "lib_sort")) g_nexus_settings.lib_sort = atoi(v);
         else if (!strcmp(k, "picture_mode")) g_nexus_settings.picture_mode = atoi(v);
         else if (!strcmp(k, "filter_mode")) g_nexus_settings.filter_mode = atoi(v);
         else if (!strcmp(k, "scanlines")) g_nexus_settings.scanlines = atoi(v);
@@ -740,6 +783,7 @@ void nexus_settings_load(void)
         else if (!strcmp(k, "joy_swap")) g_nexus_settings.joy_swap = atoi(v);
         else if (!strcmp(k, "vkbd_theme")) g_nexus_settings.vkbd_theme = atoi(v);
         else if (!strcmp(k, "vkbd_lang")) g_nexus_settings.vkbd_lang = atoi(v);
+        else if (!strcmp(k, "vkbd_mod_hold")) g_nexus_settings.vkbd_mod_hold = atoi(v) ? 1 : 0;
         else if (!strcmp(k, "map_fire1")) g_nexus_settings.map_fire1 = atoi(v);
         else if (!strcmp(k, "map_fire2")) g_nexus_settings.map_fire2 = atoi(v);
         else if (!strcmp(k, "map_up_jump")) g_nexus_settings.map_up_jump = atoi(v);
@@ -771,6 +815,8 @@ void nexus_settings_load(void)
         g_nexus_settings.font_id = NEXUS_FONT_PGF;
     if (g_nexus_settings.font_size < 0 || g_nexus_settings.font_size >= NEXUS_FSIZE_COUNT)
         g_nexus_settings.font_size = NEXUS_FSIZE_10;
+    if (g_nexus_settings.lib_sort < 0 || g_nexus_settings.lib_sort > 3)
+        g_nexus_settings.lib_sort = 0;
     if (g_nexus_settings.picture_mode < 0 || g_nexus_settings.picture_mode >= NEXUS_PIC_COUNT)
         g_nexus_settings.picture_mode = NEXUS_PIC_AUTO43;
     if (g_nexus_settings.filter_mode < 0 || g_nexus_settings.filter_mode >= NEXUS_FILTER_COUNT)
@@ -812,6 +858,7 @@ void nexus_settings_save(void)
     fprintf(f, "theme=%d\n", g_nexus_settings.theme);
     fprintf(f, "font_id=%d\n", g_nexus_settings.font_id);
     fprintf(f, "font_size=%d\n", g_nexus_settings.font_size);
+    fprintf(f, "lib_sort=%d\n", g_nexus_settings.lib_sort);
     fprintf(f, "picture_mode=%d\n", g_nexus_settings.picture_mode);
     fprintf(f, "filter_mode=%d\n", g_nexus_settings.filter_mode);
     fprintf(f, "scanlines=%d\n", g_nexus_settings.scanlines);
@@ -824,6 +871,7 @@ void nexus_settings_save(void)
     fprintf(f, "joy_swap=%d\n", g_nexus_settings.joy_swap);
     fprintf(f, "vkbd_theme=%d\n", g_nexus_settings.vkbd_theme);
     fprintf(f, "vkbd_lang=%d\n", g_nexus_settings.vkbd_lang);
+    fprintf(f, "vkbd_mod_hold=%d\n", g_nexus_settings.vkbd_mod_hold);
     fprintf(f, "map_fire1=%d\n", g_nexus_settings.map_fire1);
     fprintf(f, "map_fire2=%d\n", g_nexus_settings.map_fire2);
     fprintf(f, "map_up_jump=%d\n", g_nexus_settings.map_up_jump);
@@ -1576,6 +1624,11 @@ static int classify_kickstart(const char *name, uint32_t crc, const char *md5_he
         if (!strcasecmp(md5_hex, "5f8924d013dd57a89cf349f4cdedc6b1")) return NEXUS_KICK_CD32;
         if (!strcasecmp(md5_hex, "bb72565701b1b6faece07d68ea5da639")) return NEXUS_KICK_CD32_EXT;
         if (!strcasecmp(md5_hex, "89da1838a24460e4b93f4f0c5d92d48d")) return NEXUS_KICK_CDTV_EXT;
+        if (!strcasecmp(md5_hex, "14eee27eb9137e03ba9b654570c662ee")) return NEXUS_KICK_A600_205;
+        if (!strcasecmp(md5_hex, "ea2b8e4de1594f8ae5d67922d4009e96")) return NEXUS_KICK_A600_205;
+        if (!strcasecmp(md5_hex, "10629857491190d484e33520d32ff377")) return NEXUS_KICK_A1200_31;
+        if (!strcasecmp(md5_hex, "24e656d00aaad5ce4e79b6cbd5a036de")) return NEXUS_KICK_A4000_31;
+        if (!strcasecmp(md5_hex, "4cbfda4ebe4218d9a660bbfc8cdbf2a7")) return NEXUS_KICK_CD32;
     }
     if (crc == 0xA6CE1636u || crc == 0x11F9E62Cu) return NEXUS_KICK_A500_12;
     if (crc == 0xC4F0F55Fu || crc == 0xC3BDB240u || crc == 0x3525BE88u) return NEXUS_KICK_A500_13;
@@ -1593,6 +1646,10 @@ static int classify_kickstart(const char *name, uint32_t crc, const char *md5_he
     if (strstr(lo, "cd32") || strstr(lo, "40060")) return NEXUS_KICK_CD32;
     if (strstr(lo, "cdtv")) return NEXUS_KICK_CDTV_EXT;
     if (strstr(lo, "a4000") || strstr(lo, "40068.a4")) return NEXUS_KICK_A4000_31;
+    if (strstr(lo, "openkick")) {
+        if (strstr(lo, "a1200")) return NEXUS_KICK_A1200_31;
+        return NEXUS_KICK_A600_205;
+    }
     if (strstr(lo, "a600") || strstr(lo, "37175") || strstr(lo, "37300") || strstr(lo, "37350") || strstr(lo, "2.05") || strstr(lo, "2.04") || strstr(lo, "40063")) return NEXUS_KICK_A600_205;
     if ((strstr(lo, "a500") || strstr(lo, "a2000")) && (strstr(lo, "3.1") || strstr(lo, "kick31"))) return NEXUS_KICK_A600_205;
     if (strstr(lo, "a1200") || strstr(lo, "kick31") || strstr(lo, "3.1") || strstr(lo, "3.2") || strstr(lo, "40068") || strstr(lo, "46143") || strstr(lo, "47096") || strstr(lo, "47102") || strstr(lo, "47111")) return NEXUS_KICK_A1200_31;
@@ -1601,6 +1658,17 @@ static int classify_kickstart(const char *name, uint32_t crc, const char *md5_he
     if (strstr(lo, "33180") || strstr(lo, "1.2")) return NEXUS_KICK_A500_12;
     if (sz == 262144) return NEXUS_KICK_A500_13;
     return NEXUS_KICK_OTHER;
+}
+
+static int file_has_openkick_sig(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    uint8_t hdr[32];
+    size_t n = fread(hdr, 1, sizeof(hdr), f);
+    fclose(f);
+    return n >= 32 && hdr[0] == 0x11 && hdr[2] == 0x4e && hdr[3] == 0xf9 && !memcmp(hdr + 24, "OpenKick", 8);
 }
 
 static void add_kick_if_valid(const char *full_path, const char *fname)
@@ -1613,7 +1681,7 @@ static void add_kick_if_valid(const char *full_path, const char *fname)
     }
     char lo[128];
     lower_str(fname, lo, sizeof(lo));
-    if (!ends_with_ci(lo, ".rom") && !ends_with_ci(lo, ".a500") &&
+    if (!ends_with_ci(lo, ".rom") && !ends_with_ci(lo, ".bin") && !ends_with_ci(lo, ".a500") &&
         !ends_with_ci(lo, ".a600") && !ends_with_ci(lo, ".a1200") &&
         !ends_with_ci(lo, ".a4000") && !ends_with_ci(lo, ".cd32") &&
         !ends_with_ci(lo, ".ext") && !ends_with_ci(lo, ".cdtv") &&
@@ -1631,6 +1699,8 @@ static void add_kick_if_valid(const char *full_path, const char *fname)
     nexus_md5_file(full_path, k->md5);
     k->size = sz;
     k->kind = classify_kickstart(fname, crc, k->md5, sz);
+    if (k->kind == NEXUS_KICK_OTHER && file_has_openkick_sig(full_path))
+        k->kind = strstr(lo, "a1200") ? NEXUS_KICK_A1200_31 : (strstr(lo, "a4000") ? NEXUS_KICK_A4000_31 : (strstr(lo, "cd32") ? NEXUS_KICK_CD32 : NEXUS_KICK_A600_205));
 }
 
 static int scan_kick_dir_cb(const char *dir, NexusScanProgressCb cb, void *user, int base_pct, int *abort_flag)
@@ -1763,7 +1833,15 @@ int nexus_kick_ok_for_preset(int preset)
     case NEXUS_PRESET_A1200:
     case NEXUS_PRESET_A1200_JIT: return nexus_find_kickstart(NEXUS_KICK_A1200_31) != NULL;
     case NEXUS_PRESET_A4000_RTG: return nexus_find_kickstart(NEXUS_KICK_A4000_31) != NULL;
-    case NEXUS_PRESET_CD32: return nexus_find_kickstart(NEXUS_KICK_CD32) != NULL && nexus_find_kickstart(NEXUS_KICK_CD32_EXT) != NULL;
+    case NEXUS_PRESET_CD32: {
+        if (nexus_find_kickstart(NEXUS_KICK_CD32_EXT) != NULL && nexus_find_kickstart(NEXUS_KICK_CD32) != NULL)
+            return 1;
+        for (int i = 0; i < g_nexus_kick_count; i++) {
+            if (g_nexus_kicks[i].kind == NEXUS_KICK_CD32 && g_nexus_kicks[i].size >= 1048576u)
+                return 1;
+        }
+        return 0;
+    }
     case NEXUS_PRESET_CDTV: return nexus_find_kickstart(NEXUS_KICK_A500_13) != NULL && nexus_find_kickstart(NEXUS_KICK_CDTV_EXT) != NULL;
     default: return g_nexus_kick_count > 0;
     }
@@ -2591,10 +2669,10 @@ static int quick_read_kickstart(const char *path, Kickstart &out)
     FILE *f = fopen(path, "rb");
     if (!f)
         return 0;
-    std::vector<uint8_t> b(512 * 1024 + 1);
+    std::vector<uint8_t> b(1024 * 1024 + 1);
     const size_t n = fread(b.data(), 1, b.size(), f);
     fclose(f);
-    if ((n != 262144u && n != 524288u) || b[0] != 0x11 || b[2] != 0x4e || b[3] != 0xf9)
+    if ((n != 262144u && n != 524288u && n != 1048576u) || b[0] != 0x11 || b[2] != 0x4e || b[3] != 0xf9)
         return 0;
     out.path = path;
     out.file = base_name_ptr(path);
@@ -2613,6 +2691,7 @@ static int quick_read_kickstart(const char *path, Kickstart &out)
             break;
         }
     }
+    int is_ok = !memcmp(b.data() + 24, "OpenKick", 8);
     if (out.model.empty()) {
         char lo[128];
         lower_str(out.file.c_str(), lo, sizeof(lo));
@@ -2623,6 +2702,8 @@ static int quick_read_kickstart(const char *path, Kickstart &out)
                 break;
             }
         }
+        if (out.model.empty() && is_ok)
+            out.model = strstr(lo, "cd32") ? "A1200" : "A500";
     }
     if (out.model.empty() && out.major < 37)
         out.model = "A500";
@@ -2663,6 +2744,14 @@ int nexus_prepare_vita_launch(const NexusLaunchContext *ctx, char *out_file, siz
     vita_core_options.clear();
     vita_core_drives = false;
     snprintf(out_file, out_file_sz, "%s", ctx->game.primary_path);
+    if (ctx->is_cd32 && ctx->hw.kick_override[0] && nexus_file_exists(ctx->hw.kick_override)) {
+        uint32_t osz = 0;
+        nexus_crc32_file(ctx->hw.kick_override, &osz);
+        if (osz >= 524288u) {
+            nexus_mkdir_p(NEXUS_KICK_DIR);
+            copy_rom_if_missing(ctx->hw.kick_override, NEXUS_KICK_DIR "/kick40060.CD32");
+        }
+    }
     resolve_system_kick_dir(ctx, out_sys_dir, out_sys_dir_sz);
 
     if (ctx->is_uae) {
@@ -2673,7 +2762,10 @@ int nexus_prepare_vita_launch(const NexusLaunchContext *ctx, char *out_file, siz
             char p1[NEXUS_MAX_PATH], p2[NEXUS_MAX_PATH];
             snprintf(p1, sizeof(p1), "%s/kick40060.CD32", out_sys_dir);
             snprintf(p2, sizeof(p2), "%s/kick40060.CD32.ext", out_sys_dir);
-            if (!nexus_file_exists(p1) || !nexus_file_exists(p2)) {
+            uint32_t cd_sz = 0;
+            if (nexus_file_exists(p1))
+                nexus_crc32_file(p1, &cd_sz);
+            if (!nexus_file_exists(p1) || (!nexus_file_exists(p2) && cd_sz < 1048576u)) {
                 if (out_err && out_err_sz > 0)
                     snprintf(out_err, out_err_sz, "%s", nexus_tr(STR_KICKSTART_MISSING));
                 return 0;

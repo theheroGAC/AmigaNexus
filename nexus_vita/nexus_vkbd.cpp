@@ -147,11 +147,18 @@ static int g_ralt_on = 0;
 static int g_ami_on = 0;
 static int g_rami_on = 0;
 static int g_caps_on = 0;
-static int g_last_touch_key = -1;
+static int g_mod_hold = 0;
+static int g_prev_t_count = 0;
+static int g_touch_idx[4] = { -1, -1, -1, -1 };
+static int g_touch_ak[4] = { -1, -1, -1, -1 };
 static int g_active_key = -1;
 static uint32_t g_active_until = 0;
 static uint32_t g_repeat_timer = 0;
 static int g_held_ak = -1;
+static float g_pill_x1 = 0.0f;
+static float g_pill_x2 = 0.0f;
+static float g_pill_y1 = 0.0f;
+static float g_pill_y2 = 0.0f;
 
 struct VkbdPalette {
     uint32_t bg;
@@ -217,38 +224,43 @@ static VkbdPalette get_palette(int t)
     return p;
 }
 
+static void toggle_mod_ak(int ak)
+{
+    if (ak == AK_LSH) {
+        g_shift_on = !g_shift_on;
+        inputdevice_do_keyboard(AK_LSH, g_shift_on);
+    } else if (ak == AK_RSH) {
+        g_rshift_on = !g_rshift_on;
+        inputdevice_do_keyboard(AK_RSH, g_rshift_on);
+    } else if (ak == AK_CTRL) {
+        g_ctrl_on = !g_ctrl_on;
+        inputdevice_do_keyboard(AK_CTRL, g_ctrl_on);
+    } else if (ak == AK_LALT) {
+        g_alt_on = !g_alt_on;
+        inputdevice_do_keyboard(AK_LALT, g_alt_on);
+    } else if (ak == AK_RALT) {
+        g_ralt_on = !g_ralt_on;
+        inputdevice_do_keyboard(AK_RALT, g_ralt_on);
+    } else if (ak == AK_LAMI) {
+        g_ami_on = !g_ami_on;
+        inputdevice_do_keyboard(AK_LAMI, g_ami_on);
+    } else if (ak == AK_RAMI) {
+        g_rami_on = !g_rami_on;
+        inputdevice_do_keyboard(AK_RAMI, g_rami_on);
+    } else if (ak == AK_CAPSLOCK) {
+        g_caps_on = !g_caps_on;
+        inputdevice_do_keyboard(AK_CAPSLOCK, 1);
+        inputdevice_do_keyboard(AK_CAPSLOCK, 0);
+    }
+}
+
 static void press_key_idx(int idx, uint32_t now_ms)
 {
     if (idx < 0 || idx >= g_key_count)
         return;
     const VKeyDef *k = &g_keys[idx];
-    if (k->is_mod) {
-        if (k->ak == AK_LSH) {
-            g_shift_on = !g_shift_on;
-            inputdevice_do_keyboard(AK_LSH, g_shift_on);
-        } else if (k->ak == AK_RSH) {
-            g_rshift_on = !g_rshift_on;
-            inputdevice_do_keyboard(AK_RSH, g_rshift_on);
-        } else if (k->ak == AK_CTRL) {
-            g_ctrl_on = !g_ctrl_on;
-            inputdevice_do_keyboard(AK_CTRL, g_ctrl_on);
-        } else if (k->ak == AK_LALT) {
-            g_alt_on = !g_alt_on;
-            inputdevice_do_keyboard(AK_LALT, g_alt_on);
-        } else if (k->ak == AK_RALT) {
-            g_ralt_on = !g_ralt_on;
-            inputdevice_do_keyboard(AK_RALT, g_ralt_on);
-        } else if (k->ak == AK_LAMI) {
-            g_ami_on = !g_ami_on;
-            inputdevice_do_keyboard(AK_LAMI, g_ami_on);
-        } else if (k->ak == AK_RAMI) {
-            g_rami_on = !g_rami_on;
-            inputdevice_do_keyboard(AK_RAMI, g_rami_on);
-        } else if (k->ak == AK_CAPSLOCK) {
-            g_caps_on = !g_caps_on;
-            inputdevice_do_keyboard(AK_CAPSLOCK, 1);
-            inputdevice_do_keyboard(AK_CAPSLOCK, 0);
-        }
+    if (k->is_mod && (k->ak == AK_CAPSLOCK || !g_mod_hold)) {
+        toggle_mod_ak(k->ak);
         return;
     }
     if (g_held_ak >= 0) {
@@ -258,7 +270,7 @@ static void press_key_idx(int idx, uint32_t now_ms)
     inputdevice_do_keyboard(k->ak, 1);
     g_held_ak = k->ak;
     g_active_key = idx;
-    g_active_until = now_ms + 120;
+    g_active_until = now_ms + 90;
 }
 
 static void release_held_key(void)
@@ -267,6 +279,19 @@ static void release_held_key(void)
         inputdevice_do_keyboard(g_held_ak, 0);
         g_held_ak = -1;
     }
+}
+
+static int ak_still_held_elsewhere(int ak, int skip_slot)
+{
+    if (ak < 0)
+        return 0;
+    if (g_held_ak == ak)
+        return 1;
+    for (int f = 0; f < 4; f++) {
+        if (f != skip_slot && g_touch_ak[f] == ak)
+            return 1;
+    }
+    return 0;
 }
 
 void nexus_vkbd_init(void)
@@ -285,6 +310,20 @@ void nexus_vkbd_set_theme(int theme)
 void nexus_vkbd_set_lang(int lang)
 {
     g_lang = lang;
+}
+
+void nexus_vkbd_set_mod_hold(int hold)
+{
+    int nh = hold ? 1 : 0;
+    if (nh != g_mod_hold) {
+        g_mod_hold = nh;
+        nexus_vkbd_release_all();
+    }
+}
+
+int nexus_vkbd_get_mod_hold(void)
+{
+    return g_mod_hold;
 }
 
 void nexus_vkbd_toggle(void)
@@ -313,13 +352,24 @@ int nexus_vkbd_is_top(void)
 
 void nexus_vkbd_release_all(void)
 {
+    g_prev_t_count = 0;
     if (!nexus_input_ready) {
         g_held_ak = -1;
         g_shift_on = g_rshift_on = g_ctrl_on = g_alt_on = g_ralt_on = g_ami_on = g_rami_on = 0;
-        g_last_touch_key = -1;
+        for (int f = 0; f < 4; f++) {
+            g_touch_idx[f] = -1;
+            g_touch_ak[f] = -1;
+        }
         return;
     }
     release_held_key();
+    for (int f = 0; f < 4; f++) {
+        if (g_touch_ak[f] >= 0) {
+            inputdevice_do_keyboard(g_touch_ak[f], 0);
+            g_touch_ak[f] = -1;
+        }
+        g_touch_idx[f] = -1;
+    }
     if (g_shift_on) inputdevice_do_keyboard(AK_LSH, 0);
     if (g_rshift_on) inputdevice_do_keyboard(AK_RSH, 0);
     if (g_ctrl_on) inputdevice_do_keyboard(AK_CTRL, 0);
@@ -328,7 +378,6 @@ void nexus_vkbd_release_all(void)
     if (g_ami_on) inputdevice_do_keyboard(AK_LAMI, 0);
     if (g_rami_on) inputdevice_do_keyboard(AK_RAMI, 0);
     g_shift_on = g_rshift_on = g_ctrl_on = g_alt_on = g_ralt_on = g_ami_on = g_rami_on = 0;
-    g_last_touch_key = -1;
 }
 
 static int find_nearest_key(int cur, int dx, int dy)
@@ -373,12 +422,19 @@ static int hit_test_key(int tx, int ty)
     return -1;
 }
 
-void nexus_vkbd_update(uint32_t newly_pressed, uint32_t held, int touch_down, int tx, int ty, uint32_t now_ms)
+void nexus_vkbd_update_multi(uint32_t newly_pressed, uint32_t held, int touch_count, const int *tx, const int *ty, uint32_t now_ms)
 {
     if (!g_visible || !nexus_input_ready)
         return;
 
-    if (g_held_ak >= 0 && now_ms >= g_active_until && !(held & SCE_CTRL_CROSS) && !touch_down) {
+    int has_touch_held = 0;
+    for (int f = 0; f < 4; f++) {
+        if (g_touch_ak[f] >= 0) {
+            has_touch_held = 1;
+            break;
+        }
+    }
+    if (g_held_ak >= 0 && now_ms >= g_active_until && !(held & SCE_CTRL_CROSS) && !has_touch_held) {
         release_held_key();
     }
 
@@ -424,17 +480,49 @@ void nexus_vkbd_update(uint32_t newly_pressed, uint32_t held, int touch_down, in
         return;
     }
 
-    if (touch_down) {
-        int hit = hit_test_key(tx, ty);
-        if (hit >= 0 && hit != g_last_touch_key) {
-            g_cursor = hit;
-            press_key_idx(hit, now_ms);
-            g_last_touch_key = hit;
-        }
-    } else if (g_last_touch_key >= 0) {
-        g_last_touch_key = -1;
-        release_held_key();
+    int tc = touch_count;
+    if (tc < 0) tc = 0;
+    if (tc > 4) tc = 4;
+
+    if (g_prev_t_count == 0 && tc == 1 && tx && ty &&
+        g_pill_x2 > g_pill_x1 &&
+        (float)tx[0] >= g_pill_x1 && (float)tx[0] <= g_pill_x2 &&
+        (float)ty[0] >= g_pill_y1 && (float)ty[0] <= g_pill_y2) {
+        nexus_vkbd_set_mod_hold(!g_mod_hold);
+        g_prev_t_count = tc;
+        return;
     }
+    g_prev_t_count = tc;
+
+    for (int f = 0; f < 4; f++) {
+        int hit = (f < tc && tx && ty) ? hit_test_key(tx[f], ty[f]) : -1;
+        if (hit != g_touch_idx[f]) {
+            int old_ak = g_touch_ak[f];
+            g_touch_ak[f] = -1;
+            g_touch_idx[f] = hit;
+            if (old_ak >= 0 && !ak_still_held_elsewhere(old_ak, f))
+                inputdevice_do_keyboard(old_ak, 0);
+            if (hit >= 0) {
+                g_cursor = hit;
+                const VKeyDef *k = &g_keys[hit];
+                if (k->is_mod && (k->ak == AK_CAPSLOCK || !g_mod_hold)) {
+                    toggle_mod_ak(k->ak);
+                } else {
+                    inputdevice_do_keyboard(k->ak, 1);
+                    g_touch_ak[f] = k->ak;
+                    g_active_key = hit;
+                    g_active_until = now_ms + 90;
+                }
+            }
+        }
+    }
+}
+
+void nexus_vkbd_update(uint32_t newly_pressed, uint32_t held, int touch_down, int tx, int ty, uint32_t now_ms)
+{
+    int xarr[1] = { tx };
+    int yarr[1] = { ty };
+    nexus_vkbd_update_multi(newly_pressed, held, touch_down ? 1 : 0, xarr, yarr, now_ms);
 }
 
 static const char *vkbd_label_for(const VKeyDef *k, int shifted)
@@ -519,8 +607,15 @@ void nexus_vkbd_draw(void *pgf_font, uint32_t now_ms)
                          (k->ak == AK_LAMI && g_ami_on) ||
                          (k->ak == AK_RAMI && g_rami_on) ||
                          (k->ak == AK_CAPSLOCK && g_caps_on);
+        int touch_held = 0;
+        for (int f = 0; f < 4; f++) {
+            if (g_touch_idx[f] == i && g_touch_ak[f] >= 0) {
+                touch_held = 1;
+                break;
+            }
+        }
         int is_cur = (i == g_cursor);
-        int is_hit = (i == g_active_key && now_ms < g_active_until);
+        int is_hit = (i == g_active_key && now_ms < g_active_until) || touch_held;
 
         uint32_t fill = is_dark_keycap(k) ? p.key_mod : p.key_bg;
         uint32_t tcol = p.text;
@@ -567,11 +662,31 @@ void nexus_vkbd_draw(void *pgf_font, uint32_t now_ms)
         snprintf(ltag, sizeof(ltag), "[%s]", nexus_lang_name(g_lang == 0 ? nexus_lang_effective() : g_lang));
         float lsc = 0.64f;
         int lw = nexus_font_width(pgf, lsc, ltag);
-        if (lw > 120 && lw > 0) {
-            lsc = lsc * 120.0f / (float)lw;
+        if (lw > 96 && lw > 0) {
+            lsc = lsc * 96.0f / (float)lw;
             lw = nexus_font_width(pgf, lsc, ltag);
         }
         nexus_font_draw(pgf, 948 - lw, (int)(base_y + 226), p.hint, lsc, ltag);
+
+        const char *mlbl = g_mod_hold ? "MOD:Click" : "MOD:Lock";
+        float pill_w = 88.0f;
+        float pill_x = (float)(948 - lw - 8) - pill_w;
+        float pill_y = base_y + 211.0f;
+        g_pill_x1 = pill_x - 4.0f;
+        g_pill_x2 = pill_x + pill_w + 4.0f;
+        g_pill_y1 = base_y + 206.0f;
+        g_pill_y2 = base_y + 240.0f;
+        vita2d_draw_rectangle(pill_x, pill_y, pill_w, 20.0f, g_mod_hold ? p.key_hi : apply_alpha(p.key_mod, 220u));
+        vita2d_draw_rectangle(pill_x, pill_y, pill_w, 1.0f, p.key_border);
+        vita2d_draw_rectangle(pill_x, pill_y + 19.0f, pill_w, 1.0f, p.key_border);
+        float msc = 0.60f;
+        int mw = nexus_font_width(pgf, msc, mlbl);
+        if (mw > (int)(pill_w - 8.0f) && mw > 0) {
+            msc *= (pill_w - 8.0f) / (float)mw;
+            mw = nexus_font_width(pgf, msc, mlbl);
+        }
+        nexus_font_draw(pgf, (int)(pill_x + (pill_w - (float)mw) * 0.5f), (int)(pill_y + 15.0f),
+                        g_mod_hold ? p.text_hi : p.text, msc, mlbl);
 
         const NexusPsHintItem hints[7] = {
             { NEXUS_PS_DPAD, "Nav", 0.0f },
@@ -582,6 +697,6 @@ void nexus_vkbd_draw(void *pgf_font, uint32_t now_ms)
             { NEXUS_PS_R, "Alpha", 0.0f },
             { NEXUS_PS_START, "Close", 0.0f }
         };
-        nexus_draw_ps_hint_row(pgf, 10.0f, (float)(948 - lw - 12), base_y + 221.0f, p.hint, 0.66f, hints, 7);
+        nexus_draw_ps_hint_row(pgf, 10.0f, pill_x - 8.0f, base_y + 221.0f, p.hint, 0.66f, hints, 7);
     }
 }

@@ -17,6 +17,9 @@ extern "C" int nexus_net_ensure_init(void);
 
 #define NEXUS_URL_WHDLOAD "https://whdload.de/whdload/WHDLoad_usr.lha"
 #define NEXUS_URL_SKICK "https://aminet.net/util/boot/skick346.lha"
+#define NEXUS_URL_OPENKICK_API "https://api.github.com/repos/lainejones/OpenKick/releases/latest"
+#define NEXUS_URL_OPENKICK_REL "https://github.com/lainejones/OpenKick/releases/latest"
+#define NEXUS_URL_OPENKICK "https://github.com/lainejones/OpenKick/releases/download/v1.0.4/OpenKick-1.0.4.zip"
 #define NEXUS_THUMB_BASE "https://raw.githubusercontent.com/libretro-thumbnails/Commodore_-_Amiga/master"
 
 struct DlState {
@@ -79,7 +82,7 @@ static int download_url_to_file(const char *url, const char *dest, const char *s
     st.last_pct = -1;
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "AmigaNexus/1.06 (PSVita)");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "AmigaNexus/1.07 (PSVita)");
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
@@ -312,6 +315,182 @@ int nexus_whdload_has_skick(void)
 {
     return nexus_file_exists(NEXUS_WHD_SYS_DIR "/Devs/Kickstarts/kick34005.A500.RTB") ||
            nexus_file_exists(NEXUS_WHD_SYS_DIR "/Devs/Kickstarts/kick40068.A1200.RTB");
+}
+
+int nexus_whdload_has_openkick(void)
+{
+    if (nexus_file_exists(NEXUS_KICK_DIR "/OpenKick-a500.rom") ||
+        nexus_file_exists(NEXUS_KICK_DIR "/OpenKick-a1200.rom"))
+        return 1;
+    for (int i = 0; i < g_nexus_kick_count; i++) {
+        char lo[128];
+        size_t j = 0;
+        for (; g_nexus_kicks[i].filename[j] && j + 1 < sizeof(lo); j++)
+            lo[j] = (char)tolower((unsigned char)g_nexus_kicks[i].filename[j]);
+        lo[j] = '\0';
+        if (strstr(lo, "openkick"))
+            return 1;
+    }
+    return 0;
+}
+
+static void copy_openkick_files_recursive(const char *dir, int depth)
+{
+    if (depth > 3)
+        return;
+    SceUID dfd = sceIoDopen(dir);
+    if (dfd < 0)
+        return;
+    SceIoDirent ent;
+    memset(&ent, 0, sizeof(ent));
+    while (sceIoDread(dfd, &ent) > 0) {
+        if (ent.d_name[0] == '.') {
+            memset(&ent, 0, sizeof(ent));
+            continue;
+        }
+        char full[NEXUS_MAX_PATH];
+        snprintf(full, sizeof(full), "%s/%s", dir, ent.d_name);
+        if (SCE_S_ISDIR(ent.d_stat.st_mode)) {
+            copy_openkick_files_recursive(full, depth + 1);
+        } else {
+            size_t l = strlen(ent.d_name);
+            char dst[NEXUS_MAX_PATH] = {0};
+            if (l > 4 && !strcasecmp(ent.d_name + l - 4, ".rom"))
+                snprintf(dst, sizeof(dst), "%s/%s", NEXUS_KICK_DIR, ent.d_name);
+            else if (!strcasecmp(ent.d_name, "README.txt"))
+                snprintf(dst, sizeof(dst), "%s/OpenKick-README.txt", NEXUS_KICK_DIR);
+            else if (!strcasecmp(ent.d_name, "LICENSE-GPL-3.0.txt") || !strcasecmp(ent.d_name, "LICENSE-MPL-2.0.txt"))
+                snprintf(dst, sizeof(dst), "%s/OpenKick-%s", NEXUS_KICK_DIR, ent.d_name);
+            if (dst[0])
+                copy_file_simple(full, dst);
+        }
+        memset(&ent, 0, sizeof(ent));
+    }
+    sceIoDclose(dfd);
+}
+
+static size_t dl_discard_cb(void *ptr, size_t size, size_t nmemb, void *stream)
+{
+    (void)ptr;
+    (void)stream;
+    return size * nmemb;
+}
+
+static int resolve_openkick_latest_url(char *out_url, size_t out_sz, volatile int *cancel_flag)
+{
+    snprintf(out_url, out_sz, "%s", NEXUS_URL_OPENKICK);
+    if (!nexus_net_ensure_init() || (cancel_flag && *cancel_flag))
+        return 0;
+
+    const char *tmp_json = NEXUS_WHD_CACHE_DIR "/_openkick_rel.json";
+    if (download_url_to_file(NEXUS_URL_OPENKICK_API, tmp_json, nexus_tr(STR_WHD_DOWNLOADING), NULL, cancel_flag, NULL)) {
+        FILE *f = fopen(tmp_json, "rb");
+        if (f) {
+            fseek(f, 0, SEEK_END);
+            long fsz = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            if (fsz > 0 && fsz < 524288) {
+                char *buf = (char *)malloc((size_t)fsz + 1);
+                if (buf) {
+                    size_t n = fread(buf, 1, (size_t)fsz, f);
+                    buf[n] = '\0';
+                    const char *p = buf;
+                    while ((p = strstr(p, "\"browser_download_url\"")) != NULL) {
+                        p += 22;
+                        while (*p && (*p == ' ' || *p == ':' || *p == '\t'))
+                            p++;
+                        if (*p == '"') {
+                            p++;
+                            const char *q = strchr(p, '"');
+                            if (q && (size_t)(q - p) > 4 && (size_t)(q - p) < out_sz) {
+                                size_t ulen = (size_t)(q - p);
+                                if (!strncmp(p, "https://github.com/lainejones/OpenKick/", 39) &&
+                                    !strncasecmp(q - 4, ".zip", 4)) {
+                                    memcpy(out_url, p, ulen);
+                                    out_url[ulen] = '\0';
+                                    free(buf);
+                                    fclose(f);
+                                    sceIoRemove(tmp_json);
+                                    return 1;
+                                }
+                            }
+                            if (q) p = q + 1;
+                            else break;
+                        }
+                    }
+                    free(buf);
+                }
+            }
+            fclose(f);
+        }
+        sceIoRemove(tmp_json);
+    }
+
+    if (cancel_flag && *cancel_flag)
+        return 0;
+
+    CURL *curl = curl_easy_init();
+    if (curl) {
+        curl_easy_setopt(curl, CURLOPT_URL, NEXUS_URL_OPENKICK_REL);
+        curl_easy_setopt(curl, CURLOPT_USERAGENT, "AmigaNexus/1.07 (PSVita)");
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
+        curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 12L);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 20L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, dl_discard_cb);
+        CURLcode res = curl_easy_perform(curl);
+        long http_code = 0;
+        const char *eff = NULL;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+        curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &eff);
+        if (res == CURLE_OK && http_code >= 200 && http_code < 400 && eff) {
+            const char *tag = strstr(eff, "/releases/tag/");
+            if (tag) {
+                tag += 14;
+                char tbuf[64];
+                size_t ti = 0;
+                while (tag[ti] && tag[ti] != '/' && tag[ti] != '?' && tag[ti] != '#' && ti + 1 < sizeof(tbuf)) {
+                    tbuf[ti] = tag[ti];
+                    ti++;
+                }
+                tbuf[ti] = '\0';
+                if (tbuf[0]) {
+                    const char *ver = (tbuf[0] == 'v' || tbuf[0] == 'V') ? (tbuf + 1) : tbuf;
+                    snprintf(out_url, out_sz, "https://github.com/lainejones/OpenKick/releases/download/%s/OpenKick-%s.zip", tbuf, ver);
+                    curl_easy_cleanup(curl);
+                    return 1;
+                }
+            }
+        }
+        curl_easy_cleanup(curl);
+    }
+    return 0;
+}
+
+int nexus_whdload_download_openkick(NexusProgressCb cb, volatile int *cancel_flag, void *user)
+{
+    nexus_ensure_dirs();
+    const char *tmp_zip = NEXUS_WHD_CACHE_DIR "/_openkick.zip";
+    const char *tmp_dir = NEXUS_WHD_CACHE_DIR "/_openkick_tmp";
+    char url[512];
+    resolve_openkick_latest_url(url, sizeof(url), cancel_flag);
+    if (!download_url_to_file(url, tmp_zip, nexus_tr(STR_WHD_DOWNLOADING), cb, cancel_flag, user)) {
+        if (!strcmp(url, NEXUS_URL_OPENKICK) ||
+            !download_url_to_file(NEXUS_URL_OPENKICK, tmp_zip, nexus_tr(STR_WHD_DOWNLOADING), cb, cancel_flag, user))
+            return 0;
+    }
+    if (nexus_whdload_extract_archive(tmp_zip, tmp_dir, cb, cancel_flag, user))
+        copy_openkick_files_recursive(tmp_dir, 0);
+    sceIoRemove(tmp_zip);
+    nexus_scan_kickstarts();
+    nexus_whdload_sync_legacy();
+    nexus_save_library_cache();
+    if (cb)
+        cb(nexus_tr(STR_WHD_DONE), 0, 0, 100, user);
+    return nexus_whdload_has_openkick();
 }
 
 int nexus_whdload_download_sys(NexusProgressCb cb, volatile int *cancel_flag, void *user)
